@@ -42,6 +42,8 @@ jobs:
       # Toolchain comes from rust-toolchain.toml (rustup auto-installs 1.100.1
       # with rustfmt+clippy on first use; a separate toolchain action here
       # conflicts with that auto-install on some runner images).
+      - name: Install pinned toolchain (sequential, avoids rustup races)
+        run: rustup toolchain install 1.100.1 --profile minimal
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.8.3"

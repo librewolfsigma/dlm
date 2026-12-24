@@ -58,11 +58,13 @@ fn free_bytes_impl(path: &Path) -> Option<u64> {
     #[allow(unsafe_code)]
     // SAFETY: `statvfs` returned 0, initializing `stat`.
     let s = unsafe { stat.assume_init() };
-    let avail = s.f_bavail;
+    // statvfs field widths differ per platform (macOS: u32, Linux: u64);
+    // `u64::from` handles both without truncation.
+    let avail = u64::from(s.f_bavail);
     let frsize = if s.f_frsize > 0 {
-        s.f_frsize
+        u64::from(s.f_frsize)
     } else {
-        s.f_bsize
+        u64::from(s.f_bsize)
     };
     avail.checked_mul(frsize)
 }

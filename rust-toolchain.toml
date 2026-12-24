@@ -1,3 +1,6 @@
+# Pinned engine toolchain. `profile = "minimal"` keeps CI installs lean
+# (no clippy/rustfmt auto-component race on runner images; the local gate
+# toolchain already has clippy + rustfmt installed).
 [toolchain]
 channel = "1.100.1"
-components = ["rustfmt", "clippy"]
+profile = "minimal"
