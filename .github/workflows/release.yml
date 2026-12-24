@@ -44,12 +44,23 @@ jobs:
       # conflicts with that auto-install on some runner images).
       - name: Install pinned toolchain (sequential, avoids rustup races)
         run: rustup toolchain install 1.100.1 --profile minimal
+      # aqt-built Qt 6.8 mac binaries link the SDK-removed AGL framework, so
+      # macOS uses Homebrew Qt (links OpenGL.framework) instead.
+      - name: Install Qt 6 (Homebrew)
+        if: runner.os == 'macOS'
+        run: |
+          brew install qt ninja
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
       - uses: jurplel/install-qt-action@v4.5.0
+        if: runner.os != 'macOS'
         with:
           version: "6.8.3"
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libglu1-mesa-dev
+      - name: Install Ninja on Windows
+        if: runner.os == 'Windows'
+        run: choco install ninja -y
       - run: python3 scripts/release_check.py
       - run: python3 locales/check_keys.py
       - run: cargo build --release --workspace
