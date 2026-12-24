@@ -1,0 +1,15 @@
+[package]
+name = "dlm-native-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dlm-ipc = { workspace = true, default-features = false }
+dlm-proto.workspace = true
+serde.workspace = true

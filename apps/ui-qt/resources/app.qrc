@@ -1,0 +1,18 @@
+<RCC>
+  <qresource prefix="/">
+    <file>themes/classic_light.qss</file>
+    <file>themes/classic_dark.qss</file>
+    <file>icons/add.svg</file>
+    <file>icons/resume.svg</file>
+    <file>icons/stop.svg</file>
+    <file>icons/stop_all.svg</file>
+    <file>icons/delete.svg</file>
+    <file>icons/delete_done.svg</file>
+    <file>icons/options.svg</file>
+    <file>icons/queue_start.svg</file>
+    <file>icons/queue_stop.svg</file>
+    <file>icons/app.svg</file>
+    <file alias="locales/en.json">../../../locales/en.json</file>
+    <file alias="locales/fa.json">../../../locales/fa.json</file>
+  </qresource>
+</RCC>

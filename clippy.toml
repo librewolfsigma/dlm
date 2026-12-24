@@ -1,0 +1,12 @@
+msrv = "1.85"
+too-many-arguments-threshold = 9
+
+disallowed-methods = [
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "All network->disk and IPC channels MUST be bounded to prevent OOM spikes." },
+    { path = "url::Url::origin", reason = "Avoid RUSTSEC-2026-0592 (stack overflow on nested blob: URLs). Compare scheme/host/port directly." },
+]
+
+disallowed-types = [
+    { path = "tokio::sync::mpsc::UnboundedSender", reason = "Use bounded tokio::sync::mpsc::Sender with explicit backpressure." },
+    { path = "tokio::sync::mpsc::UnboundedReceiver", reason = "Use bounded tokio::sync::mpsc::Receiver with explicit backpressure." },
+]

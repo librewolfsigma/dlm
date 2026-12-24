@@ -1,0 +1,103 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dlm-proto",
+    "crates/dlm-core",
+    "crates/dlm-storage",
+    "crates/dlm-ipc",
+    "crates/dlm-daemon",
+    "crates/dlm-native-host",
+    "crates/dlm-cli",
+    "crates/dlm-protocols",
+    "tests/integration",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+dlm-proto = { path = "crates/dlm-proto" }
+dlm-core = { path = "crates/dlm-core" }
+dlm-storage = { path = "crates/dlm-storage" }
+dlm-ipc = { path = "crates/dlm-ipc" }
+dlm-protocols = { path = "crates/dlm-protocols" }
+
+bytes = "1.12"
+clap = { version = "4.6", features = ["derive"] }
+hex = "0.4"
+libc = "0.2"
+md-5 = "0.10"
+mimalloc = "0.1"
+# reqwest 0.13 uses `rustls` (NOT `rustls-tls`).
+# Intentionally disable gzip/brotli/deflate/zstd so HTTP byte-ranges
+# always correspond 1:1 to on-disk offsets.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+# rusqlite 0.43 bundled compiles SQLite >= 3.54.1 (fixes RUSTSEC-2026-0459).
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.55", features = [
+    "rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "process", "fs"
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# Security note: NEVER call Url::origin() (RUSTSEC-2026-0592 on nested blob: URLs).
+# Only http/https schemes are accepted by dlm-core.
+url = "2.5"
+uuid = { version = "1.29", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+# Pragmatic allows so pedantic stays useful instead of noisy:
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+similar_names = "allow"
+# Download-manager realities: SQLite stores i64, orchestration fns are long
+# by design, and a few API boundaries pass values for clarity.
+cast_possible_wrap = "allow"
+too_many_lines = "allow"
+result_large_err = "allow"
+large_futures = "allow"
+type_complexity = "allow"
+needless_pass_by_value = "allow"
+needless_continue = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+unnecessary_wraps = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 0
+debug = 1

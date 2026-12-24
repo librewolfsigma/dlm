@@ -1,0 +1,72 @@
+QMainWindow, QDialog { background: #202124; color: #E4E6EB; }
+QMenuBar { background: #202124; color: #E4E6EB; border-bottom: 1px solid #35383E; }
+QMenuBar::item:selected { background: #303640; color: #FFFFFF; }
+QMenu { background: #26282C; color: #E4E6EB; border: 1px solid #3C4047; }
+QMenu::item:selected { background: #3B82C4; color: #FFFFFF; }
+QToolBar {
+    background: #202124;
+    border-bottom: 1px solid #35383E;
+    spacing: 2px;
+    padding: 3px 4px;
+}
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    padding: 3px 7px;
+    color: #E4E6EB;
+}
+QToolButton:hover { background: #2D3138; border-color: #49505C; }
+QToolButton:pressed { background: #37404D; border-color: #3B82C4; }
+QToolButton:disabled { color: #6E747E; }
+QSplitter::handle { background: #35383E; width: 1px; }
+QTreeWidget {
+    background: #18191B;
+    color: #E4E6EB;
+    border: 1px solid #35383E;
+    border-radius: 0px;
+    outline: 0;
+}
+QTreeWidget::item { padding: 2px 4px; }
+QTreeWidget::item:selected { background: #3B82C4; color: #FFFFFF; }
+QTableView {
+    background: #18191B;
+    alternate-background-color: #1E2023;
+    color: #E4E6EB;
+    gridline-color: #2A2D33;
+    border: 1px solid #35383E;
+    border-radius: 0px;
+    selection-background-color: #3B82C4;
+    selection-color: #FFFFFF;
+    outline: 0;
+}
+QHeaderView::section {
+    background: #23252A;
+    color: #E4E6EB;
+    border: none;
+    border-right: 1px solid #35383E;
+    border-bottom: 1px solid #35383E;
+    padding: 3px 6px;
+    font-weight: 600;
+}
+QStatusBar { background: #202124; border-top: 1px solid #35383E; color: #AEB4BE; }
+QLineEdit, QSpinBox, QComboBox {
+    background: #18191B;
+    color: #E4E6EB;
+    border: 1px solid #444851;
+    border-radius: 2px;
+    padding: 3px 6px;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #3B82C4; }
+QPushButton {
+    background: #2A2D33;
+    color: #E4E6EB;
+    border: 1px solid #4A4F5A;
+    border-radius: 2px;
+    padding: 4px 12px;
+    min-width: 72px;
+}
+QPushButton:hover { background: #343942; border-color: #3B82C4; }
+QPushButton:pressed { background: #262A30; }
+QPushButton:default { border-color: #3B82C4; font-weight: 600; }
+QLabel, QCheckBox { color: #E4E6EB; }

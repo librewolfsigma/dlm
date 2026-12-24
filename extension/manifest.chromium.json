@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "DLM Integration",
+  "version": "0.1.0",
+  "description": "Hands browser downloads and captured media streams directly to DLM.",
+  "permissions": [
+    "downloads",
+    "cookies",
+    "contextMenus",
+    "storage",
+    "nativeMessaging",
+    "scripting",
+    "activeTab",
+    "webRequest",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "DLM Integration",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["video_panel.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}

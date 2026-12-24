@@ -1,0 +1,32 @@
+[package]
+name = "dlm-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dlm-core.workspace = true
+dlm-protocols.workspace = true
+dlm-ipc.workspace = true
+dlm-proto.workspace = true
+dlm-storage.workspace = true
+rusqlite.workspace = true
+libc.workspace = true
+mimalloc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+] }

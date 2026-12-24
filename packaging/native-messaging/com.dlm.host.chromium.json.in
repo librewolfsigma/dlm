@@ -1,0 +1,9 @@
+{
+  "name": "com.dlm.host",
+  "description": "DLM Native Messaging Host",
+  "path": "@HOST_BINARY_PATH@",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://@CHROMIUM_EXTENSION_ID@/"
+  ]
+}

@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Release (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: windows-latest
+            label: windows-x86_64
+          - os: macos-latest
+            label: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+      - run: python3 scripts/release_check.py
+      - run: python3 locales/check_keys.py
+      - run: cargo build --release --workspace
+      - name: Build Qt 6 UI
+        shell: bash
+        run: |
+          cmake -S apps/ui-qt -B apps/ui-qt/build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build apps/ui-qt/build-qt --parallel
+      - name: Package artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp THIRD_PARTY_NOTICES.md README.md dist/
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            cp target/release/dlm-daemon.exe target/release/dlm-native-host.exe target/release/dlm-cli.exe dist/
+            cp apps/ui-qt/build-qt/dlm-ui-qt.exe dist/
+            windeployqt --release --no-translations --no-opengl-sw dist/dlm-ui-qt.exe
+            (cd dist && 7z a "../dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.zip" ./*)
+          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
+            cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
+            cp -R apps/ui-qt/build-qt/dlm-ui-qt.app dist/
+            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+          else
+            cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
+            cp apps/ui-qt/build-qt/dlm-ui-qt dist/
+            cp packaging/linux/install_native_host.sh packaging/linux/dlm.desktop dist/
+            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.label }}
+          path: |
+            dlm-${{ matrix.label }}-*.tar.gz
+            dlm-${{ matrix.label }}-*.zip
+
+  extension:
+    name: Build MV3 Extensions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd extension && npm ci && npm run build:all
+      - run: (cd extension/dist/chromium && zip -r ../../../dlm-ext-chromium-${GITHUB_REF_NAME}.zip .)
+      - run: (cd extension/dist/firefox && zip -r ../../../dlm-ext-firefox-${GITHUB_REF_NAME}.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-extension
+          path: |
+            dlm-ext-chromium-*.zip
+            dlm-ext-firefox-*.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build, extension]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - run: (cd release-assets && sha256sum * > SHA256SUMS.txt)
+      - uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*

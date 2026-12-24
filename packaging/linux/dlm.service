@@ -1,0 +1,10 @@
+[Unit]
+Description=DLM Background Download Daemon
+
+[Service]
+ExecStart=%h/.local/bin/dlm-daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
