@@ -9,8 +9,23 @@ permissions:
   contents: write
 
 jobs:
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Create release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --title "DLM $GITHUB_REF_NAME" \
+                 --generate-notes
+
   build:
     name: Release (${{ matrix.label }})
+    needs: [create-release]
     strategy:
       fail-fast: false
       matrix:
@@ -24,12 +39,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
+      # Toolchain comes from rust-toolchain.toml (rustup auto-installs 1.100.1
+      # with rustfmt+clippy on first use; a separate toolchain action here
+      # conflicts with that auto-install on some runner images).
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.8.3"
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libglu1-mesa-dev
       - run: python3 scripts/release_check.py
       - run: python3 locales/check_keys.py
       - run: cargo build --release --workspace
@@ -58,15 +76,17 @@ jobs:
             cp packaging/linux/install_native_host.sh packaging/linux/dlm.desktop dist/
             tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
           fi
-      - uses: actions/upload-artifact@v4
+          (cd dist && sha256sum * > "../SHA256SUMS-${{ matrix.label }}.txt")
+      - name: Publish packages to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: pkg-${{ matrix.label }}
-          path: |
-            dlm-${{ matrix.label }}-*.tar.gz
-            dlm-${{ matrix.label }}-*.zip
+          files: |
+            dlm-${{ matrix.label }}-*
+            SHA256SUMS-${{ matrix.label }}.txt
 
   extension:
     name: Build MV3 Extensions
+    needs: [create-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -76,25 +96,11 @@ jobs:
       - run: cd extension && npm ci && npm run build:all
       - run: (cd extension/dist/chromium && zip -r ../../../dlm-ext-chromium-${GITHUB_REF_NAME}.zip .)
       - run: (cd extension/dist/firefox && zip -r ../../../dlm-ext-firefox-${GITHUB_REF_NAME}.zip .)
-      - uses: actions/upload-artifact@v4
+      - run: sha256sum dlm-ext-*.zip > SHA256SUMS-extension.txt
+      - name: Publish extensions to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: pkg-extension
-          path: |
-            dlm-ext-chromium-*.zip
-            dlm-ext-firefox-*.zip
-
-  publish:
-    name: Publish GitHub Release
-    needs: [build, extension]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - run: (cd release-assets && sha256sum * > SHA256SUMS.txt)
-      - uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: release-assets/*
+          files: |
+            dlm-ext-chromium-*
+            dlm-ext-firefox-*
+            SHA256SUMS-extension.txt
