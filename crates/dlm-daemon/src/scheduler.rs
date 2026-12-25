@@ -130,7 +130,7 @@ fn current_local_minute() -> Option<u16> {
     #[allow(unsafe_code)]
     // SAFETY: `st` is a fully initialized, properly sized out-param struct.
     unsafe {
-        GetLocalTime(&mut st);
+        GetLocalTime(&raw mut st);
     }
     let (h, m) = (st.wHour, st.wMinute);
     (h < 24 && m < 60).then_some(h * 60 + m)

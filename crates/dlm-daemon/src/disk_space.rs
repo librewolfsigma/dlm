@@ -100,7 +100,7 @@ fn free_bytes_impl(path: &Path) -> Option<u64> {
     let ok = unsafe {
         GetDiskFreeSpaceExW(
             wide.as_ptr(),
-            &mut avail,
+            &raw mut avail,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
