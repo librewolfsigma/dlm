@@ -1,5 +1,5 @@
 #define MyAppName "Seaway"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.0.1"
 
 [Setup]
 AppId={{7E8B44B1-6B4C-4B2A-9F7A-9B0D31A7C210}
