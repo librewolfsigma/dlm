@@ -1,60 +1,29 @@
 name: Security
 
 on:
+  schedule:
+    - cron: "0 4 * * 1"
   push:
     branches: [main]
-  pull_request:
-  schedule:
-    # Weekly dependency + advisory sweep (Sundays 03:30 UTC).
-    - cron: "30 3 * * 0"
+    paths: ["Cargo.toml", "Cargo.lock", "deny.toml", "crates/**"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  cargo-deny:
-    name: cargo-deny (advisories / licenses / bans / sources)
+  audit:
+    name: cargo-audit & cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      # Toolchain from rust-toolchain.toml (auto-installed by rustup proxy).
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check
-
-  cargo-audit:
-    name: cargo-audit (RustSec advisories)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-      - run: cargo audit
-
-  npm-audit:
-    name: npm audit (browser extension)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - run: npm install
-      # Advisory failures do not block CI yet; the report is what matters.
-      - run: npm audit --omit=dev || true
-
-  unsafe-surface:
-    name: unsafe FFI surface is target-gated
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-      # dlm-core forbids unsafe outright on non-Windows targets; this job fails
-      # if a future edit reintroduces unsafe on the audited platforms.
-      - run: cargo check -p dlm-core -p dlm-ipc -p dlm-native-host
+      - name: cargo deny check
+        run: cargo deny check

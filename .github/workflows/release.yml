@@ -2,189 +2,121 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  linux:
-    name: Linux (${{ matrix.target }})
+  create-release:
+    name: Create GitHub Release
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Create release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --title "DLM $GITHUB_REF_NAME" \
+                 --generate-notes
+
+  build:
+    name: Release (${{ matrix.label }})
+    needs: [create-release]
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: windows-latest
+            label: windows-x86_64
+          - os: macos-latest
+            label: macos-arm64
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          targets: ${{ matrix.target }}
-      - run: cargo build --release --workspace --target ${{ matrix.target }}
-      - name: Collect artifacts
+      - uses: actions/checkout@v6
+      # Toolchain comes from rust-toolchain.toml (rustup auto-installs 1.100.1
+      # with rustfmt+clippy on first use; a separate toolchain action here
+      # conflicts with that auto-install on some runner images).
+      - name: Install pinned toolchain (sequential, avoids rustup races)
+        run: rustup toolchain install 1.100.1 --profile minimal
+      # aqt-built Qt 6.8 mac binaries link the SDK-removed AGL framework, so
+      # macOS uses Homebrew Qt (links OpenGL.framework) instead.
+      - name: Install Qt 6 (Homebrew)
+        if: runner.os == 'macOS'
         run: |
-          mkdir -p dist
-          for b in dlm-daemon dlm-cli dlm-native-host dlm-ui-qt; do
-            if [ -f "target/${{ matrix.target }}/release/$b" ]; then
-              cp "target/${{ matrix.target }}/release/$b" dist/
-            elif [ -f "target/release/$b" ]; then
-              cp "target/release/$b" dist/
-            fi
-          done
-          for m in chromium firefox; do
-            sed "s|@HOST_PATH@|/opt/dlm/dlm-native-host|g" \
-              "packaging/native-messaging/com.dlm.host.$m.json.in" \
-              > "dist/com.dlm.host.$m.json"
-          done
-          cp packaging/linux/dlm.desktop packaging/linux/dlm.service dist/
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+          brew install qt ninja
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+      - uses: jurplel/install-qt-action@v4.5.0
+        if: runner.os != 'macOS'
         with:
-          name: dlm-linux-${{ matrix.target }}
-          path: |
-            dist/dlm-daemon
-            dist/dlm-cli
-            dist/dlm-native-host
-            dist/dlm-ui-qt
-            dist/com.dlm.host.*.json
-            dist/dlm.desktop
-            dist/dlm.service
-          if-no-files-found: error
-
-  windows:
-    name: Windows (x86_64)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.8.*"
-          cache: true
+          version: "6.8.3"
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libglu1-mesa-dev
+      - name: Set up MSVC environment (Qt 6 Windows binaries are MSVC-built)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Ninja on Windows
+        if: runner.os == 'Windows'
+        run: choco install ninja -y
+      - run: python3 scripts/release_check.py
+      - run: python3 locales/check_keys.py
       - run: cargo build --release --workspace
-      - name: Collect artifacts
-        shell: pwsh
+      - name: Build Qt 6 UI
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\dlm-daemon.exe, target\release\dlm-cli.exe, `
-            target\release\dlm-native-host.exe, target\release\dlm-ui-qt.exe dist\
-          foreach ($m in "chromium", "firefox") {
-            (Get-Content "packaging/native-messaging/com.dlm.host.$m.json.in") `
-              -replace '@HOST_PATH@', 'C:\Program Files\DLM\dlm-native-host.exe' |
-              Set-Content "dist\com.dlm.host.$m.json"
-          }
-      - name: Sign artifacts (no-op without a configured certificate)
-        shell: pwsh
+          cmake -S apps/ui-qt -B apps/ui-qt/build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build apps/ui-qt/build-qt --parallel
+      - name: Package artifacts
+        shell: bash
         run: |
-          if ($env:DLM_SIGN_PFX -or $env:DLM_SIGN_SUBJECT) {
-            powershell -ExecutionPolicy Bypass -File packaging\windows\sign.ps1 `
-              -Files dist\dlm-daemon.exe,dist\dlm-cli.exe,dist\dlm-native-host.exe,dist\dlm-ui-qt.exe
-          } else {
-            Write-Host "No signing certificate configured; skipping."
-          }
-        env:
-          DLM_SIGN_PFX: ${{ secrets.DLM_SIGN_PFX }}
-          DLM_SIGN_PFX_PASS: ${{ secrets.DLM_SIGN_PFX_PASS }}
-          DLM_SIGN_SUBJECT: ${{ secrets.DLM_SIGN_SUBJECT }}
-      - name: Build Inno Setup installer
-        shell: pwsh
-        run: |
-          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $iscc) {
-            Write-Host "Inno Setup not present; skipping installer packaging."
-            exit 0
-          }
-          & $iscc packaging\windows\installer.iss
-          if (Test-Path packaging\windows\DLM-Setup-0.1.0.exe) {
-            Move-Item packaging\windows\DLM-Setup-*.exe dist\
-          }
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: dlm-windows-x86_64
-          path: |
-            dist/dlm-daemon.exe
-            dist/dlm-cli.exe
-            dist/dlm-native-host.exe
-            dist/dlm-ui-qt.exe
-            dist/com.dlm.host.*.json
-            dist/DLM-Setup-*.exe
-          if-no-files-found: error
-
-  macos:
-    name: macOS (universal)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Build universal binaries
-        run: |
-          cargo build --release --workspace --target aarch64-apple-darwin
-          cargo build --release --workspace --target x86_64-apple-darwin
           mkdir -p dist
-          for b in dlm-daemon dlm-cli dlm-native-host dlm-ui-qt; do
-            lipo -create \
-              "target/aarch64-apple-darwin/release/$b" \
-              "target/x86_64-apple-darwin/release/$b" \
-              -output "dist/$b"
-          done
-      - name: Collect artifacts
-        run: |
-          for m in chromium firefox; do
-            sed "s|@HOST_PATH@|/Applications/DLM.app/Contents/MacOS/dlm-native-host|g" \
-              "packaging/native-messaging/com.dlm.host.$m.json.in" \
-              > "dist/com.dlm.host.$m.json"
-          done
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+          cp THIRD_PARTY_NOTICES.md README.md dist/
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            cp target/release/dlm-daemon.exe target/release/dlm-native-host.exe target/release/dlm-cli.exe dist/
+            cp apps/ui-qt/build-qt/dlm-ui-qt.exe dist/
+            windeployqt --release --no-translations --no-opengl-sw dist/dlm-ui-qt.exe
+            (cd dist && 7z a "../dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.zip" ./*)
+          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
+            cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
+            cp -R apps/ui-qt/build-qt/dlm-ui-qt.app dist/
+            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+          else
+            cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
+            cp apps/ui-qt/build-qt/dlm-ui-qt dist/
+            cp packaging/linux/install_native_host.sh packaging/linux/dlm.desktop dist/
+            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+          fi
+          (cd dist && find . -maxdepth 1 -type f -print0 | xargs -0 sha256sum > "../SHA256SUMS-${{ matrix.label }}.txt")
+      - name: Publish packages to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: dlm-macos-universal
-          path: |
-            dist/dlm-daemon
-            dist/dlm-cli
-            dist/dlm-native-host
-            dist/dlm-ui-qt
-            dist/com.dlm.host.*.json
-          if-no-files-found: error
+          files: |
+            dlm-${{ matrix.label }}-*
+            SHA256SUMS-${{ matrix.label }}.txt
 
-  release:
-    name: Attach release assets
-    needs: [linux, windows, macos]
+  extension:
+    name: Build MV3 Extensions
+    needs: [create-release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
         with:
-          merge-multiple: true
-          path: release-assets
-      - name: Stage per-platform archives
-        run: |
-          cd release-assets
-          for b in dlm-daemon dlm-cli dlm-native-host dlm-ui-qt; do
-            [ -f "$b" ] && chmod +x "$b"
-          done
-          [ -f dlm-daemon.exe ] && tar -czf ../dlm-windows-x86_64.tar.gz * || true
-      - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
+          node-version: "22"
+      - run: cd extension && npm ci && npm run build:all
+      - run: (cd extension/dist/chromium && zip -r ../../../dlm-ext-chromium-${GITHUB_REF_NAME}.zip .)
+      - run: (cd extension/dist/firefox && zip -r ../../../dlm-ext-firefox-${GITHUB_REF_NAME}.zip .)
+      - run: sha256sum dlm-ext-*.zip > SHA256SUMS-extension.txt
+      - name: Publish extensions to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
           files: |
-            release-assets/dlm-daemon
-            release-assets/dlm-cli
-            release-assets/dlm-native-host
-            release-assets/dlm-ui-qt
-            release-assets/com.dlm.host.*.json
-            release-assets/dlm.desktop
-            release-assets/dlm.service
-            release-assets/dlm-daemon.exe
-            release-assets/dlm-cli.exe
-            release-assets/dlm-native-host.exe
-            release-assets/dlm-ui-qt.exe
-            release-assets/DLM-Setup-*.exe
+            dlm-ext-chromium-*
+            dlm-ext-firefox-*
+            SHA256SUMS-extension.txt

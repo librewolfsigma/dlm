@@ -1,15 +1,2 @@
-# Funding
-
-DLM is a volunteer-maintained free-software project (GPL-3.0-or-later).
-Sponsorship covers build runners and code-signing certificates.
-
-<!-- GitHub Sponsors: uncomment once the account exists.
-[sponsorship]
-github = [dlm-project]
--->
-
-[custom]
-# Self-hosted donation page (link, description, icon)
-page = "https://dlm.io/support"
-label = "Support DLM development"
-icon = "heart"
+github: # your-github-username
+ko_fi: # your-kofi-handle
