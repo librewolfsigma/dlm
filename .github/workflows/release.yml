@@ -44,6 +44,10 @@ jobs:
       # release jobs run the full `scripts/release_check.py` gate suite.
       - name: Install pinned toolchain (sequential, avoids rustup races)
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
       # aqt-built Qt 6.8 mac binaries link the SDK-removed AGL framework, so
       # macOS uses Homebrew Qt (links OpenGL.framework) instead.
       - name: Install Qt 6 (Homebrew)
