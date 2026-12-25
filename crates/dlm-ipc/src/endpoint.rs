@@ -88,7 +88,8 @@ fn resolve_data_dir() -> PathBuf {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             return PathBuf::from(local).join("dlm");
         }
-        return std::env::temp_dir().join("dlm");
+        // Tail expression: on Windows this block is the whole fn body.
+        std::env::temp_dir().join("dlm")
     }
     #[cfg(target_os = "macos")]
     {
@@ -98,7 +99,8 @@ fn resolve_data_dir() -> PathBuf {
                 .join("Application Support")
                 .join("dlm");
         }
-        return std::env::temp_dir().join("dlm");
+        // Tail expression: on macOS this block is the whole fn body.
+        std::env::temp_dir().join("dlm")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
