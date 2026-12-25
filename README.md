@@ -1,20 +1,40 @@
-# Seaway
+<p align="center">
+  <img src="apps/ui-qt/resources/icons/seaway.svg" width="84" height="84" alt="Seaway icon" />
+</p>
 
-Fast, low-memory download manager built in Rust with a classic Qt 6 Widgets desktop interface and Chromium/Firefox MV3 extensions. Native English (LTR) and Persian (RTL) support from the start.
+<h1 align="center">Seaway</h1>
 
-## Features
+<p align="center">
+  A calm, fast, low-memory channel for your downloads.<br/>
+  Rust engine. Native Qt 6 Widgets interface. Built for English (LTR) and Persian (RTL) from day one.
+</p>
 
-- **Engine v2 segmented transfers:** Dynamic work-stealing with per-segment EWMA speed tracking, ETA-weighted splitting, slow-tail racing/hedging, and race-free atomic ownership takeover.
-- **Crash-safe resume:** Writes bytes directly to disk using positional I/O, flushes with `sync_data()`, and commits exact segment partitions in one SQLite WAL transaction.
-- **Protocol integrity:** Strong-ETag `If-Range` validation, `Accept-Encoding: identity`, `206`/`Content-Range` enforcement, cross-origin credential stripping, and `strict-origin-when-cross-origin` referrers.
-- **Multi-mirror failover:** Health-scored mirror pool (30 s cooldown, EWMA speeds) with automatic credential stripping across origins and size verification.
-- **HTTP/1.1 multi-socket & HTTP/2:** Separate TCP sockets per segment by default (toggleable to HTTP/2 in Options or with `dlm-cli get --http2`).
-- **Configurable proxy:** System, None, HTTP/HTTPS, and SOCKS5/SOCKS5h (remote DNS by default), auth, bypass list, live daemon hot-reload, and `--proxy` forwarding to `yt-dlp`.
-- **Media streams:** Bounded zero-dependency XML/DASH parser (XXE-immune), RFC 8216 HLS parser with AES-128-CBC decryption and key caching, sliding-window parallel segment fetching, automatic `ffmpeg` lossless muxing, and shell-free `yt-dlp` integration.
-- **Classic desktop UI:** Dense 4-zone IDM/qBittorrent layout in Qt 6 Widgets, Classic Light and Neutral Dark themes, live segmented chunk map, batch URL grabber, queue scheduler with overnight windows and post-actions, live search, tabbed options, and system tray.
-- **Browser extensions (MV3):** Chromium and Firefox support with download interception, cookie/referer forwarding, `storage.session` media sniffer, page link grabber, floating `<video>` button, and auth-retry handoff.
-- **Automation:** Zero-Tokio CLI (`dlm-cli`) and dual-era MCP stdio server (`dlm-mcp`, supporting `2025-11-25` and `2026-07-28` `server/discover`) with 12 annotated tools.
-- **Safety & footprint:** Global and per-job RAII memory budgets, `mimalloc`, NTFS `FSCTL_SET_SPARSE`, atomic Windows `MoveFileExW`, Windows Mark-of-the-Web (`Zone.Identifier`), sleep inhibitor, and authenticated local IPC (Named Pipe / Unix socket).
+---
+
+Seaway moves heavy files steadily through rough networks without taking over your PC or burying you in clutter. No browser webview running behind the window. No blurred purple panels. Just a classic four-zone desktop utility backed by a disciplined Rust daemon that stays out of the way.
+
+<!-- Replace with actual screenshots once captured -->
+<!--
+| Admiralty Light (English, LTR) | Night Watch (Persian, RTL) |
+| :---: | :---: |
+| ![Admiralty Light](docs/screenshots/seaway-light-en.png) | ![Night Watch](docs/screenshots/seaway-dark-fa.png) |
+-->
+
+## Cross-OS Engine Benchmark (1 GiB, 8 Connections, SHA-256 Verified)
+
+Measured on the same GitHub Actions runners using each project's engine CLI (Seaway at `caea30c8`, Prism `prism-get` at `849ec12`, MDM `misterdownloadmanager-cli` at `d6f0ffb2`). Every output file was verified by SHA-256.
+
+| Metric | Seaway | Prism | MDM |
+| --- | ---: | ---: | ---: |
+| Windows speed | **238.6 MiB/s** | 230.4 MiB/s | 226.2 MiB/s |
+| Windows peak RAM | **47.8 MiB** | 90.2 MiB | 68.1 MiB |
+| Linux speed | 365.8 MiB/s | **369.7 MiB/s** | 326.3 MiB/s |
+| Linux peak RAM | **81.7 MiB** | 119.7 MiB | 137.0 MiB (84 to 137) |
+| Linux `-c32` peak RAM | **109.8 MiB** | 169.9 MiB | 157.4 MiB |
+| Throttled `8 x 12 MiB/s` (Linux / Win) | **96.0 / 94.0 MiB/s** | 79.0 / 92.4 MiB/s | 92.0 / 92.8 MiB/s |
+| 4 MiB startup (Linux / Win) | 21.0 / 26.1 ms | **20.9 / 24.0 ms** | 637.1 / 532.2 ms |
+
+*Engine CLI runners only (no open GUI windows). On Linux, the full Seaway Qt 6 Widgets window sits at roughly 40 to 45 MiB when open, and closing to the tray leaves downloads running in the background daemon.*
 
 ## Measured Footprint (Linux x86_64 Release)
 
@@ -29,16 +49,38 @@ Fast, low-memory download manager built in Rust with a classic Qt 6 Widgets desk
 
 Loopback benchmark results (`cargo run --release -p dlm-bench`) are reproduced on demand across 7 scenarios including 1 GiB unthrottled, 100 MiB capped, 150 ms latency, 128 KiB/s slow-tail crawling, 2 MiB drops, 503 max-conns, and 256 KiB tiny files.
 
-## Build
+## Built for Steady Passage
+
+- **Engine v2 segmentation:** Per-segment EWMA speed tracking, ETA-weighted splitting, slow-tail racing/hedging, and atomic owner takeover when a crawling connection holds up the finish.
+- **Crash-safe checkpoints:** Positional writes directly into `.dlmpart`, non-blocking `sync_data()` flusher thread, and atomic SQLite WAL partition commits. Survives `kill -9` and power cuts byte-for-byte.
+- **Multi-mirror failover:** Health-scored mirror pool with 30 s cooldowns, strict size matching, and automatic credential stripping on cross-origin switches.
+- **Protocol honesty:** Strong-ETag `If-Range` checks, `Accept-Encoding: identity`, `206`/`Content-Range` enforcement, `strict-origin-when-cross-origin` referrers, and separate HTTP/1.1 sockets per segment by default (toggleable to HTTP/2).
+- **Proxy control:** System, None, HTTP/HTTPS, and SOCKS5/SOCKS5h (remote DNS by default), auth, bypass list, live daemon reload, and `--proxy` forwarding to `yt-dlp`.
+- **Media streams:** Bounded zero-dependency XML/DASH parser (XXE-immune), RFC 8216 HLS with AES-128-CBC decryption and key caching, sliding-window parallel segment fetching, lossless `ffmpeg` muxing, and shell-free `yt-dlp` support.
+- **Classic desktop craft:** Dense four-zone layout with Admiralty Light and Night Watch themes, live segmented chunk bar, batch URL grabber, timed queue scheduler with overnight windows, live search, tabbed options, and system tray.
+- **Browser extensions (MV3):** Chromium and Firefox integration with download handoff, scoped cookie/referer forwarding, `storage.session` media sniffer, page link collector, floating `<video>` button, and auth-retry handoff.
+- **Automation:** Fast CLI and a zero-Tokio MCP stdio server (`2025-11-25` and `2026-07-28` `server/discover`) with 12 annotated tools and SSRF protection.
+- **Windows care:** Embedded taskbar icon and AppUserModelID, owner-only Named Pipe DACL, NTFS sparse preallocation, atomic `MoveFileExW` with retry, Mark-of-the-Web (`Zone.Identifier`), and dedicated-thread sleep inhibition.
+
+## Layout
+
+```text
+browser extension -> native-host -> daemon (SQLite WAL + Engine v2) <- cli / mcp
+                                          ^
+                                          | 4-byte LE framed JSON (Named Pipe / Unix socket)
+                                     Qt 6 Widgets UI
+```
+
+## Build from Source
 
 ```bash
-# Rust workspace
+# Rust workspace (daemon, cli, native-host, mcp, bench)
 cargo build --release --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 
-# MV3 browser extensions (Chromium + Firefox)
+# MV3 Browser Extensions (Chromium + Firefox)
 cd extension && npm ci && npm run build:all
 
 # Qt 6 Widgets UI
