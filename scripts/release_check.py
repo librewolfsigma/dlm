@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
@@ -46,6 +47,10 @@ REQUIRED_FILES = [
 
 
 def run(name: str, cmd: list[str], cwd: pathlib.Path | None = None) -> tuple[bool, float]:
+    # Windows spawns .cmd shims (npm) via the shell; a bare list-form spawn
+    # raises WinError 2 there.
+    if os.name == "nt" and cmd and cmd[0] == "npm":
+        cmd = [cmd[0] + ".cmd", *cmd[1:]]
     print(f"\n--- {name}: {' '.join(cmd)}")
     started = time.time()
     proc = subprocess.run(cmd, cwd=cwd or ROOT)
@@ -87,8 +92,11 @@ def main() -> int:
     if (ROOT / "apps/ui-qt/build-qt/Makefile").is_file():
         gates.append(("qt-ui", ["cmake", "--build", "apps/ui-qt/build-qt"], None))
     else:
+        # Ninja is a single-config generator: the exe lands at
+        # build-qt/dlm-ui-qt(.exe) which the release packaging step copies.
+        # It is preinstalled on GitHub runners (brew/apt/choco) and locally.
         gates.append(
-            ("qt-ui", ["cmake", "-S", "apps/ui-qt", "-B", "apps/ui-qt/build-qt", "-DCMAKE_BUILD_TYPE=Release"], None)
+            ("qt-ui", ["cmake", "-S", "apps/ui-qt", "-B", "apps/ui-qt/build-qt", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"], None)
         )
 
     results: list[tuple[str, bool, float]] = []

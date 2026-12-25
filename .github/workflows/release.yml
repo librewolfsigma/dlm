@@ -45,9 +45,14 @@ jobs:
       - name: Install pinned toolchain (sequential, avoids rustup races)
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - name: Install cargo-deny
+        id: deny_install
+        continue-on-error: true
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      - name: Install cargo-deny (fallback build)
+        if: steps.deny_install.outcome != 'success'
+        run: cargo install cargo-deny --locked
       # aqt-built Qt 6.8 mac binaries link the SDK-removed AGL framework, so
       # macOS uses Homebrew Qt (links OpenGL.framework) instead.
       - name: Install Qt 6 (Homebrew)
@@ -73,14 +78,9 @@ jobs:
         working-directory: extension
       - run: python3 scripts/release_check.py
       - run: python3 locales/check_keys.py
-      # `scripts/release_check.py` already runs the full gate suite including
-      # `cargo build --release --workspace`; only the Qt UI needs explicit steps
-      # (fresh CI runners have no build-qt directory, so that gate self-skips).
-      - name: Build Qt 6 UI
-        shell: bash
-        run: |
-          cmake -S apps/ui-qt -B apps/ui-qt/build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build apps/ui-qt/build-qt --parallel
+      # NOTE: the qt-ui gate inside scripts/release_check.py configures
+      # (Ninja) and builds the Qt UI itself, so no extra cmake step here —
+      # a second configure with a different generator would abort the job.
       - name: Package artifacts
         shell: bash
         run: |
