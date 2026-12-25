@@ -1,0 +1,69 @@
+QMainWindow, QDialog { background: #F3F3F3; color: #1A1D21; }
+QMenuBar { background: #F3F3F3; border-bottom: 1px solid #D0D4DA; }
+QMenuBar::item:selected { background: #DCE6F2; color: #1A1D21; }
+QMenu { background: #FFFFFF; border: 1px solid #C0C5CE; }
+QMenu::item:selected { background: #1E62B0; color: #FFFFFF; }
+QToolBar {
+    background: #F3F3F3;
+    border-bottom: 1px solid #D0D4DA;
+    spacing: 2px;
+    padding: 3px 4px;
+}
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    padding: 3px 7px;
+    color: #1A1D21;
+}
+QToolButton:hover { background: #E6ECF4; border-color: #B4C3D6; }
+QToolButton:pressed { background: #D2DFEE; border-color: #1E62B0; }
+QToolButton:disabled { color: #8A919C; }
+QSplitter::handle { background: #D0D4DA; width: 1px; }
+QTreeWidget {
+    background: #FFFFFF;
+    border: 1px solid #D0D4DA;
+    border-radius: 0px;
+    outline: 0;
+}
+QTreeWidget::item { padding: 2px 4px; }
+QTreeWidget::item:selected { background: #1E62B0; color: #FFFFFF; }
+QTableView {
+    background: #FFFFFF;
+    alternate-background-color: #F7F8FA;
+    gridline-color: #E5E7EB;
+    border: 1px solid #D0D4DA;
+    border-radius: 0px;
+    selection-background-color: #1E62B0;
+    selection-color: #FFFFFF;
+    outline: 0;
+}
+QHeaderView::section {
+    background: #F0F2F5;
+    color: #1A1D21;
+    border: none;
+    border-right: 1px solid #D0D4DA;
+    border-bottom: 1px solid #D0D4DA;
+    padding: 3px 6px;
+    font-weight: 600;
+}
+QStatusBar { background: #F3F3F3; border-top: 1px solid #D0D4DA; color: #3C434D; }
+QLineEdit, QSpinBox, QComboBox {
+    background: #FFFFFF;
+    color: #1A1D21;
+    border: 1px solid #BFC5CE;
+    border-radius: 2px;
+    padding: 3px 6px;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #1E62B0; }
+QPushButton {
+    background: #F8F9FA;
+    color: #1A1D21;
+    border: 1px solid #B4BAC4;
+    border-radius: 2px;
+    padding: 4px 12px;
+    min-width: 72px;
+}
+QPushButton:hover { background: #E9EFF7; border-color: #1E62B0; }
+QPushButton:pressed { background: #D7E3F2; }
+QPushButton:default { border-color: #1E62B0; font-weight: 600; }

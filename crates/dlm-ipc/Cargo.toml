@@ -1,0 +1,21 @@
+[package]
+name = "dlm-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["async"]
+async = ["dep:tokio"]
+
+[dependencies]
+dlm-proto.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, optional = true }

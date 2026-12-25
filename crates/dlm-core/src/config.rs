@@ -1,0 +1,76 @@
+//! Engine and per-job runtime configuration.
+
+use dlm_proto::{ChecksumAlgo, HeaderEntry, SegmentSnapshot};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub connect_timeout: Duration,
+    pub read_stall_timeout: Duration,
+    pub max_redirects: usize,
+    pub max_retries_per_segment: u32,
+    pub min_split_bytes: u64,
+    pub segment_align_bytes: u64,
+    pub worker_chunk_cap_bytes: usize,
+    pub writer_channel_capacity: usize,
+    pub checkpoint_interval: Duration,
+    pub progress_interval: Duration,
+    pub global_buffer_budget_bytes: usize,
+    pub per_job_buffer_budget_bytes: usize,
+    pub default_user_agent: String,
+    /// Range workers use a dedicated HTTP/1.1-only client (one TCP socket per
+    /// connection). HTTP/2 multiplexes all segments over one socket, which
+    /// throttles aggregate throughput on many servers.
+    pub force_http1_for_segments: bool,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(20),
+            read_stall_timeout: Duration::from_secs(30),
+            max_redirects: 10,
+            max_retries_per_segment: 8,
+            min_split_bytes: 512 * 1024,
+            segment_align_bytes: 4096,
+            worker_chunk_cap_bytes: 256 * 1024,
+            writer_channel_capacity: 64,
+            checkpoint_interval: Duration::from_secs(2),
+            progress_interval: Duration::from_millis(200),
+            global_buffer_budget_bytes: 64 * 1024 * 1024,
+            per_job_buffer_budget_bytes: 8 * 1024 * 1024,
+            default_user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
+            force_http1_for_segments: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResumeState {
+    pub final_url: String,
+    pub total_bytes: u64,
+    pub supports_ranges: bool,
+    pub etag: Option<String>,
+    pub etag_is_strong: bool,
+    pub last_modified: Option<String>,
+    pub segments: Vec<SegmentSnapshot>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobSpec {
+    pub url: String,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub headers: Vec<HeaderEntry>,
+    pub filename_hint: Option<String>,
+    pub final_path: PathBuf,
+    pub part_path: PathBuf,
+    pub max_connections: u8,
+    pub speed_limit_bps: Option<u64>,
+    pub expected_checksum: Option<(ChecksumAlgo, String)>,
+    pub resume: Option<ResumeState>,
+    /// Per-job resolution of `EngineConfig::force_http1_for_segments`
+    /// (daemon settings / `dlm-cli get --http2`).
+    pub force_http1: bool,
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=DLM
+Comment=Fast, low-memory download manager
+Exec=dlm-ui-qt
+Icon=dlm
+Terminal=false
+Type=Application
+Categories=Network;FileTransfer;
+StartupWMClass=dlm-ui-qt
