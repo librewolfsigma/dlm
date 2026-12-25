@@ -68,7 +68,8 @@ impl std::fmt::Debug for IpcListener {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IpcListener")
             .field("pipe_name", &self.pipe_name)
-            .finish()
+            // `pending` (NamedPipeServer) omitted: no readable diagnostics.
+            .finish_non_exhaustive()
     }
 }
 
