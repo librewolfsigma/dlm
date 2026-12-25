@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Seaway Integration",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Hands browser downloads and captured media streams directly to Seaway.",
   "browser_specific_settings": {
     "gecko": {

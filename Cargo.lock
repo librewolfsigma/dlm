@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-bench"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-core",
  "dlm-proto",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "dlm-core",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "bytes",
  "dlm-proto",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-daemon"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-core",
  "dlm-ipc",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-integration-tests"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-core",
  "dlm-ipc",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-ipc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-proto",
  "serde",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-mcp"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-ipc",
  "dlm-proto",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-native-host"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-ipc",
  "dlm-proto",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-proto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-protocols"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes",
  "bytes",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "dlm-storage"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dlm-proto",
  "rusqlite",
