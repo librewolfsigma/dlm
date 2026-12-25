@@ -203,6 +203,24 @@ impl HttpClient {
                     headers.remove(COOKIE);
                     headers.remove(AUTHORIZATION);
                     headers.remove(PROXY_AUTHORIZATION);
+                    // strict-origin-when-cross-origin: some CDNs legitimately
+                    // check hotlink origin, so keep the bare origin but strip
+                    // the path and query of the Referer.
+                    if let Some(ref_val) = headers
+                        .get(REFERER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToOwned::to_owned)
+                        && let Ok(ref_url) = Url::parse(&ref_val)
+                        && let Some(host) = ref_url.host_str()
+                    {
+                        let origin_only = match ref_url.port() {
+                            Some(p) => format!("{}://{host}:{p}/", ref_url.scheme()),
+                            None => format!("{}://{host}/", ref_url.scheme()),
+                        };
+                        if let Ok(hv) = HeaderValue::from_str(&origin_only) {
+                            headers.insert(REFERER, hv);
+                        }
+                    }
                 }
                 current_url = next_url;
                 continue;

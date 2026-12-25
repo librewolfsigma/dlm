@@ -55,7 +55,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # Security note: NEVER call Url::origin() (RUSTSEC-2026-0592 on nested blob: URLs).
 # Only http/https schemes are accepted by dlm-core.
-url = "2.5"
+url = "2.5.9"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 
 [workspace.lints.rust]

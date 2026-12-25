@@ -16,7 +16,7 @@
 DaemonClient::DaemonClient(QObject* parent) : QObject(parent) {
     socket_ = new QLocalSocket(this);
     retryTimer_ = new QTimer(this);
-    retryTimer_->setInterval(1200);
+    retryTimer_->setInterval(retryDelayMs_);
 
     connect(socket_, &QLocalSocket::connected, this, &DaemonClient::onConnected);
     connect(socket_, &QLocalSocket::disconnected, this, &DaemonClient::onDisconnected);
@@ -31,6 +31,12 @@ DaemonClient::DaemonClient(QObject* parent) : QObject(parent) {
 }
 
 void DaemonClient::start() {
+    // Manual (re)start: allow the daemon auto-spawn to be attempted again
+    // and begin reconnecting at the base backoff.
+    triedSpawn_ = false;
+    retryDelayMs_ = 500;
+    retryTimer_->setInterval(retryDelayMs_);
+    spawnDaemonIfNeeded();
     tryConnect();
 }
 
@@ -122,6 +128,8 @@ void DaemonClient::onConnected() {
     token_ = readToken();
     rxBuf_.clear();
     retryTimer_->stop();
+    retryDelayMs_ = 500;
+    retryTimer_->setInterval(retryDelayMs_);
 
     QJsonObject hs;
     hs.insert(QStringLiteral("type"), QStringLiteral("handshake"));
@@ -143,6 +151,9 @@ void DaemonClient::onDisconnected() {
     rxBuf_.clear();
     failAllPending(QStringLiteral("daemon disconnected"));
     emit connectionChanged(false);
+    // Capped exponential backoff: 500ms -> 1s -> 2s -> 5s (never higher).
+    retryDelayMs_ = qMin(retryDelayMs_ * 2, 5000);
+    retryTimer_->setInterval(retryDelayMs_);
     if (!retryTimer_->isActive()) retryTimer_->start();
 }
 
@@ -201,7 +212,7 @@ void DaemonClient::onReadyRead() {
         if (kind == QStringLiteral("event")) {
             emit eventReceived(root);
         } else if (kind == QStringLiteral("response")) {
-            const quint64 id = static_cast<quint64>(root.value(QStringLiteral("id")).toDouble(0));
+            const quint64 id = static_cast<quint64>(root.value(QStringLiteral("id")).toInteger());
             const QJsonObject resObj = root.value(QStringLiteral("result")).toObject();
             auto cb = pending_.take(id);
             if (!cb) continue;

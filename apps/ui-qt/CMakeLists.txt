@@ -49,3 +49,10 @@ target_link_libraries(dlm-ui-qt PRIVATE
 )
 
 set_target_properties(dlm-ui-qt PROPERTIES WIN32_EXECUTABLE TRUE MACOSX_BUNDLE TRUE)
+
+# Windows: embed the app icon resource (.rc -> seaway.ico) and link shell32
+# for SetCurrentProcessExplicitAppUserModelID in main.cpp.
+if(WIN32)
+    target_sources(dlm-ui-qt PRIVATE resources/seaway.rc)
+    target_link_libraries(dlm-ui-qt PRIVATE shell32)
+endif()

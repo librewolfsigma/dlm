@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, Write};
 
 fn main() {
+    let allow_private = std::env::args().skip(1).any(|a| a == "--allow-private");
     let Ok(paths) = dlm_ipc::resolve_paths() else {
         return;
     };
@@ -45,7 +46,7 @@ fn main() {
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(reply) = handle_line(&paths, trimmed)
+                if let Some(reply) = handle_line(&paths, trimmed, allow_private)
                     && write_json_line(&mut writer, &reply).is_err()
                 {
                     break;
@@ -55,7 +56,7 @@ fn main() {
     }
 }
 
-fn handle_line(paths: &dlm_ipc::IpcPaths, line: &str) -> Option<Value> {
+fn handle_line(paths: &dlm_ipc::IpcPaths, line: &str, allow_private: bool) -> Option<Value> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return Some(rpc_error(&Value::Null, -32700, "parse error"));
     };
@@ -87,7 +88,7 @@ fn handle_line(paths: &dlm_ipc::IpcPaths, line: &str) -> Option<Value> {
             };
             let empty = serde_json::json!({});
             let args = params.and_then(|p| p.get("arguments")).unwrap_or(&empty);
-            ok_response(&req_id, &tools::call_tool(paths, name, args))
+            ok_response(&req_id, &tools::call_tool(paths, name, args, allow_private))
         }
         _ => rpc_error(&req_id, -32601, &format!("method not found: {method}")),
     };
@@ -146,7 +147,8 @@ mod tests {
         assert!(
             handle_line(
                 &paths,
-                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                false,
             )
             .is_none()
         );
@@ -154,16 +156,22 @@ mod tests {
         let init = handle_line(
             &paths,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+            false,
         );
         assert!(init.is_some_and(|v| v["result"]["protocolVersion"] == "2025-11-25"));
 
         let disc = handle_line(
             &paths,
             r#"{"jsonrpc":"2.0","id":"d1","method":"server/discover"}"#,
+            false,
         );
         assert!(disc.is_some_and(|v| v["result"]["resultType"] == "complete"));
 
-        let tools = handle_line(&paths, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let tools = handle_line(
+            &paths,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            false,
+        );
         assert!(tools.is_some_and(|v| {
             v["result"]["tools"]
                 .as_array()

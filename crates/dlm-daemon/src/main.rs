@@ -22,6 +22,7 @@ use dlm_proto::event::ServerMessage;
 use dlm_proto::framing::MAX_IPC_FRAME_BYTES;
 use dlm_proto::request::RequestEnvelope;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 #[global_allocator]
@@ -49,13 +50,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("dlm-daemon listening at {}", app.paths.endpoint);
     let mut shutdown_rx = app.shutdown_tx.subscribe();
 
+    // Bound concurrent IPC clients: a flood of local connections must never
+    // exhaust task/memory budgets (409 pending would otherwise be possible).
+    let client_permits = Arc::new(tokio::sync::Semaphore::new(32));
     loop {
         tokio::select! {
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok(stream) => {
                         let app_clone = Arc::clone(&app);
-                        tokio::spawn(handle_client(app_clone, stream));
+                        let permit = client_permits.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit.acquire_owned().await;
+                            handle_client(app_clone, stream).await;
+                        });
                     }
                     Err(e) => {
                         tracing::warn!("IPC accept error: {e}");
@@ -94,9 +102,26 @@ async fn handle_client(app: Arc<DaemonApp>, stream: dlm_ipc::stream::IpcStream) 
     });
 
     let mut subscribed_id: Option<u64> = None;
+    // First-frame auth deadline: an idle pre-auth connection must not hold a
+    // semaphore permit (or a socket) forever.
+    let mut pending_first: Option<Result<Option<RequestEnvelope>, _>> = Some(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            read_frame_async(&mut reader, MAX_IPC_FRAME_BYTES),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "no first frame within 5s",
+            ))
+        }),
+    );
     loop {
-        let frame: Result<Option<RequestEnvelope>, _> =
-            read_frame_async(&mut reader, MAX_IPC_FRAME_BYTES).await;
+        let frame: Result<Option<RequestEnvelope>, _> = match pending_first.take() {
+            Some(f) => f,
+            None => read_frame_async(&mut reader, MAX_IPC_FRAME_BYTES).await,
+        };
         match frame {
             Ok(Some(env)) => {
                 let resp = app.handle_request(env, &tx, &mut subscribed_id).await;

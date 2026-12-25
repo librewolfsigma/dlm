@@ -34,6 +34,10 @@ pub fn spawn_queue_scheduler(app: Arc<DaemonApp>) {
         // EMPTY idle queue must never shut down the PC — only a queue that had
         // active downloads and drained to 0 active / 0 queued may fire.
         let mut had_active: HashMap<QueueId, bool> = HashMap::new();
+        // Per-queue baseline of failed/needs_browser_auth jobs recorded when
+        // the queue became active; post-actions are suppressed when the count
+        // grew during the run (jobs failed or hit auth walls this run).
+        let mut had_failure: HashMap<QueueId, u64> = HashMap::new();
         let mut shutdown = app.shutdown_tx.subscribe();
 
         loop {
@@ -58,8 +62,35 @@ pub fn spawn_queue_scheduler(app: Arc<DaemonApp>) {
                             if let Ok((active_n, queued_n)) = counts {
                                 if active_n > 0 {
                                     had_active.insert(q.id.clone(), true);
+                                    if !had_failure.contains_key(&q.id) {
+                                        let qid = q.id.clone();
+                                        let baseline = app
+                                            .db
+                                            .call(move |s| s.failed_or_auth_count_for_queue(qid.as_str()))
+                                            .await
+                                            .unwrap_or(0);
+                                        had_failure.insert(q.id.clone(), baseline);
+                                    }
                                 } else if had_active.remove(&q.id).unwrap_or(false) && queued_n == 0 {
-                                    crate::post_action::execute_post_action(q.post_action, &app.shutdown_tx);
+                                    let qid = q.id.clone();
+                                    let current_failed = app
+                                        .db
+                                        .call(move |s| s.failed_or_auth_count_for_queue(qid.as_str()))
+                                        .await
+                                        .unwrap_or(0);
+                                    let baseline = had_failure.remove(&q.id).unwrap_or(0);
+                                    if current_failed > baseline {
+                                        tracing::warn!(
+                                            queue = %q.id,
+                                            failed_jobs = current_failed - baseline,
+                                            "post-action suppressed: queue finished with failed/auth jobs"
+                                        );
+                                    } else {
+                                        crate::post_action::execute_post_action(
+                                            q.post_action,
+                                            &app.shutdown_tx,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -82,6 +113,9 @@ pub fn spawn_queue_scheduler(app: Arc<DaemonApp>) {
                         } else if !active_now && was_active && start != stop {
                             let qid = q.id.clone();
                             let _ = app.db.call(move |s| s.set_queue_running(&qid, false)).await;
+                            // Scheduled window exited: pause in-flight and queued
+                            // jobs of this queue so nothing runs outside the window.
+                            app.pause_queue_jobs(q.id.as_str()).await;
                         }
                     }
                 }

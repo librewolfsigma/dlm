@@ -54,6 +54,9 @@ private:
     void openProgressDialog(const QString& jobId);
     QString selectedJobId() const;
     void setupTray();
+    void persistUiState();
+    void restoreUiState();
+    void restoreSplitterSizes();
 
     DaemonClient* client_ = nullptr;
     JobTableModel* model_ = nullptr;

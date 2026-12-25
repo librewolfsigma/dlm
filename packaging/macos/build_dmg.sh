@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="${1:-0.1.0}"
-APP="$ROOT/dist/DLM.app"
+APP="$ROOT/dist/Seaway.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -12,8 +12,8 @@ for bin in dlm-daemon dlm-native-host dlm-cli; do
     install -m 0755 "$ROOT/target/release/$bin" "$APP/Contents/MacOS/$bin"
 done
 sed "s/@VERSION@/$VERSION/g" "$ROOT/packaging/macos/Info.plist.in" > "$APP/Contents/Info.plist"
-if [[ -f "$ROOT/packaging/icons/dlm.icns" ]]; then
-    cp "$ROOT/packaging/icons/dlm.icns" "$APP/Contents/Resources/dlm.icns"
+if [[ -f "$ROOT/packaging/icons/seaway.icns" ]]; then
+    cp "$ROOT/packaging/icons/seaway.icns" "$APP/Contents/Resources/seaway.icns"
 fi
 
 macdeployqt "$APP"
@@ -25,4 +25,4 @@ for bin in dlm-daemon dlm-native-host dlm-cli dlm-ui-qt; do
 done
 codesign --force --deep --sign - "$APP"
 
-hdiutil create -volname "DLM" -srcfolder "$APP" -ov -format UDZO "$ROOT/dist/DLM-$VERSION.dmg"
+hdiutil create -volname "Seaway" -srcfolder "$APP" -ov -format UDZO "$ROOT/dist/Seaway-$VERSION.dmg"

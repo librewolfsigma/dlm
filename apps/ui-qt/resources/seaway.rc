@@ -1,0 +1,4 @@
+// Windows application icon resource: embedded into dlm-ui-qt.exe so Explorer,
+// the taskbar, Alt-Tab, and shortcuts show the Seaway icon even before the
+// window exists (Qt's runtime QIcon alone is not enough for pinning).
+IDI_ICON1 ICON "seaway.ico"

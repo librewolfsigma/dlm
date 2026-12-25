@@ -26,7 +26,10 @@ public:
         RawStateRole,
         SortValueRole,
         CategoryIdRole,
-        QueueIdRole
+        QueueIdRole,
+        // Raw (non-bidi-isolated) filename + url haystack used by the filter
+        // proxy so live search matches URLs too.
+        SearchRole
     };
 
     explicit JobTableModel(QObject* parent = nullptr);

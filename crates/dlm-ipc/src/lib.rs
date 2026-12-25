@@ -1,7 +1,7 @@
 //! Cross-platform authenticated local IPC (Windows Named Pipe / Unix Domain Socket).
 //! Disable default features (`default-features = false`) for sync-only callers like `dlm-native-host`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod auth;
 pub mod endpoint;

@@ -20,6 +20,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QSettings>
+
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTimer>
@@ -28,7 +30,8 @@
 MainWindow::MainWindow(DaemonClient* client, QWidget* parent)
     : QMainWindow(parent), client_(client) {
     resize(980, 560);
-    setWindowIcon(QIcon(QStringLiteral(":/icons/app.svg")));
+    setWindowIcon(QIcon(QStringLiteral(":/icons/seaway.svg")));
+    restoreUiState();
 
     buildUi();
     setupTray();
@@ -40,12 +43,12 @@ MainWindow::MainWindow(DaemonClient* client, QWidget* parent)
     connect(&LocaleManager::instance(), &LocaleManager::languageChanged, this, [this](const QString&, bool rtl) {
         QApplication::setLayoutDirection(rtl ? Qt::RightToLeft : Qt::LeftToRight);
         // RTL splitter fix: force Qt to re-layout the splitter handle/child order
-        // by toggling orientation and re-applying the saved sizes.
+        // by toggling orientation and re-applying the persisted sizes.
         if (splitter_) {
             splitter_->setLayoutDirection(rtl ? Qt::RightToLeft : Qt::LeftToRight);
             splitter_->setOrientation(Qt::Vertical);
             splitter_->setOrientation(Qt::Horizontal);
-            splitter_->setSizes({205, 775});
+            restoreSplitterSizes();
         }
         retranslateUi();
         model_->notifyLocaleChanged();
@@ -66,9 +69,9 @@ void MainWindow::buildUi() {
     actOptions_ = new QAction(QIcon(QStringLiteral(":/icons/options.svg")), QString(), this);
     actStartQueue_ = new QAction(QIcon(QStringLiteral(":/icons/queue_start.svg")), QString(), this);
     actStopQueue_ = new QAction(QIcon(QStringLiteral(":/icons/queue_stop.svg")), QString(), this);
-    actBatch_ = new QAction(QIcon(QStringLiteral(":/icons/add.svg")), QString(), this);
-    actScheduler_ = new QAction(QIcon(QStringLiteral(":/icons/queue_start.svg")), QString(), this);
-    actMedia_ = new QAction(QIcon(QStringLiteral(":/icons/options.svg")), QString(), this);
+    actBatch_ = new QAction(QIcon(QStringLiteral(":/icons/batch.svg")), QString(), this);
+    actScheduler_ = new QAction(QIcon(QStringLiteral(":/icons/scheduler.svg")), QString(), this);
+    actMedia_ = new QAction(QIcon(QStringLiteral(":/icons/media.svg")), QString(), this);
 
     connect(actAdd_, &QAction::triggered, this, &MainWindow::onAddUrl);
     connect(actResume_, &QAction::triggered, this, &MainWindow::onResumeSelected);
@@ -171,7 +174,7 @@ void MainWindow::buildUi() {
     table_->setModel(proxy_);
     table_->setAlternatingRowColors(true);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table_->setSelectionMode(QAbstractItemView::SingleSelection);
+    table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table_->setSortingEnabled(true);
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
     table_->setWordWrap(false);
@@ -195,7 +198,8 @@ void MainWindow::buildUi() {
     splitter_->addWidget(table_);
     splitter_->setStretchFactor(0, 0);
     splitter_->setStretchFactor(1, 1);
-    splitter_->setSizes({205, 775});
+    splitter_->setHandleWidth(6);
+    restoreSplitterSizes();
     setCentralWidget(splitter_);
 
     stSummary_ = new QLabel(this);
@@ -211,7 +215,7 @@ void MainWindow::buildUi() {
 }
 
 void MainWindow::setupTray() {
-    tray_ = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/app.svg")), this);
+    tray_ = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/seaway.svg")), this);
     auto* menu = new QMenu(this);
     trayShow_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.show")));
     trayPauseAll_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.pause_all")));
@@ -248,6 +252,7 @@ void MainWindow::setupTray() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    persistUiState();
     const bool closeToTray = settings_.value(QStringLiteral("close_to_tray")).toBool(true);
     if (!quitting_ && closeToTray && tray_ && tray_->isVisible()) {
         hide();
@@ -260,6 +265,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 void MainWindow::retranslateUi() {
     const auto& loc = LocaleManager::instance();
     setWindowTitle(loc.t(QStringLiteral("app.title")));
+    if (tray_) {
+        tray_->setToolTip(loc.t(QStringLiteral("app.title")));
+    }
 
     menuTasks_->setTitle(loc.t(QStringLiteral("menu.tasks")));
     menuView_->setTitle(loc.t(QStringLiteral("menu.view")));
@@ -293,6 +301,51 @@ void MainWindow::retranslateUi() {
     if (searchEdit_) {
         searchEdit_->setPlaceholderText(loc.t(QStringLiteral("search.placeholder")));
         searchEdit_->setToolTip(loc.t(QStringLiteral("search.clear")));
+    }
+}
+
+void MainWindow::persistUiState() {
+    // Window state lives in QSettings (org/app scoped), NOT in the daemon-synced
+    // settings_ JSON: geometry must survive daemon settings overwrites.
+    QSettings ui;
+    ui.setValue(QStringLiteral("main_window/geometry"), saveGeometry());
+    ui.setValue(QStringLiteral("main_window/state"), saveState());
+    if (splitter_) {
+        const QList<int> sizes = splitter_->sizes();
+        QVariantList out;
+        out.reserve(sizes.size());
+        for (int v : sizes) {
+            out.append(v);
+        }
+        ui.setValue(QStringLiteral("main_window/splitter_sizes"), out);
+    }
+}
+
+void MainWindow::restoreUiState() {
+    QSettings ui;
+    const QByteArray geometry = ui.value(QStringLiteral("main_window/geometry")).toByteArray();
+    if (!geometry.isEmpty()) {
+        restoreGeometry(geometry);
+    }
+    const QByteArray state = ui.value(QStringLiteral("main_window/state")).toByteArray();
+    if (!state.isEmpty()) {
+        restoreState(state);
+    }
+}
+
+void MainWindow::restoreSplitterSizes() {
+    QSettings ui;
+    const QVariantList sizes =
+        ui.value(QStringLiteral("main_window/splitter_sizes")).toList();
+    if (!sizes.isEmpty()) {
+        QList<int> restored;
+        restored.reserve(sizes.size());
+        for (const QVariant& v : sizes) {
+            restored.append(v.toInt());
+        }
+        splitter_->setSizes(restored);
+    } else {
+        splitter_->setSizes({205, 775});
     }
 }
 

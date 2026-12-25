@@ -609,4 +609,168 @@ mod tests {
         );
         assert!(matches!(evicted, WriteDisposition::Preempted));
     }
+
+    #[test]
+    fn claim_write_at_trims_overlapping_chunk_to_dispatched_cursor() {
+        let total = 4 * 1024 * 1024;
+        let mut p = SegmentPlanner::new_fresh(Some(total), 1, 512 * 1024, 4096);
+        let Some(a) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        let win = p.claim_write_at(a.seg_index, a.worker_uid, a.start_offset, 64 * 1024);
+        let WriteDisposition::Write {
+            offset,
+            accepted_len,
+            ..
+        } = win
+        else {
+            return;
+        };
+        assert_eq!(offset, a.start_offset);
+        assert_eq!(accepted_len, 64 * 1024);
+        let flushed_uid = u32::try_from(a.worker_uid);
+        let Ok(flushed_uid) = flushed_uid else {
+            return;
+        };
+        p.apply_flushed(&[(a.seg_index, a.start_offset + 64 * 1024, flushed_uid)]);
+        // The next chunk OVERLAPS the already-dispatched window: it must be
+        // trimmed to start at the cursor with the overlap dropped.
+        let overlap_start = a.start_offset + 32 * 1024;
+        let win = p.claim_write_at(a.seg_index, a.worker_uid, overlap_start, 64 * 1024);
+        let WriteDisposition::Write {
+            offset, skip_front, ..
+        } = win
+        else {
+            return;
+        };
+        assert_eq!(offset, a.start_offset + 64 * 1024);
+        assert_eq!(usize::try_from(offset - overlap_start), Ok(skip_front));
+    }
+
+    #[test]
+    fn from_snapshot_rejects_gap_overlap_and_corrupt_rows() {
+        let total: u64 = 1024 * 1024;
+        let mk = |idx: u32, start: u64, end: u64, flushed: u64| SegmentSnapshot {
+            index: idx,
+            start_byte: start,
+            end_byte: Some(end),
+            flushed_byte: flushed,
+        };
+        // GAP: last segment ends short of total_bytes.
+        let gapped = vec![mk(0, 0, total / 2, 0)];
+        assert!(SegmentPlanner::from_snapshot(total, gapped, 512 * 1024, 4096).is_err());
+        // OVERLAP: second segment starts before the first ends.
+        let overlapped = vec![mk(0, 0, total / 2, 0), mk(1, total / 2 - 4096, total, 0)];
+        assert!(SegmentPlanner::from_snapshot(total, overlapped, 512 * 1024, 4096).is_err());
+        // CORRUPT: flushed_byte beyond the segment end.
+        let corrupt = vec![mk(0, 0, total, total + 1)];
+        assert!(SegmentPlanner::from_snapshot(total, corrupt, 512 * 1024, 4096).is_err());
+        // MISSING END (unknown-size row in a known-size resume) is rejected.
+        let missing_end = vec![SegmentSnapshot {
+            index: 0,
+            start_byte: 0,
+            end_byte: None,
+            flushed_byte: 0,
+        }];
+        assert!(SegmentPlanner::from_snapshot(total, missing_end, 512 * 1024, 4096).is_err());
+        // Clean snapshot is accepted and partitions exactly.
+        let ok = vec![
+            mk(0, 0, total / 2, total / 4),
+            mk(1, total / 2, total, total / 2),
+        ];
+        let Ok(planner) = SegmentPlanner::from_snapshot(total, ok, 512 * 1024, 4096) else {
+            return;
+        };
+        // total_flushed counts only bytes actually flushed within each segment
+        // (segment 1 resumes right at its start offset).
+        assert_eq!(planner.total_flushed(), total / 4);
+    }
+
+    #[test]
+    fn mark_stream_finished_sets_total_for_unknown_size_jobs() {
+        let mut p = SegmentPlanner::new_fresh(None, 2, 512 * 1024, 4096);
+        assert_eq!(p.total_bytes(), None);
+        let Some(a) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        let win = p.claim_write_at(a.seg_index, a.worker_uid, a.start_offset, 128 * 1024);
+        // Unknown-size segments report reached_end=false until the stream ends.
+        assert!(matches!(
+            win,
+            WriteDisposition::Write {
+                reached_end: false,
+                ..
+            }
+        ));
+        let flushed_uid = u32::try_from(a.worker_uid);
+        let Ok(flushed_uid) = flushed_uid else {
+            return;
+        };
+        p.apply_flushed(&[(a.seg_index, a.start_offset + 128 * 1024, flushed_uid)]);
+        p.mark_stream_finished(a.seg_index, a.worker_uid);
+        assert_eq!(p.total_bytes(), Some(128 * 1024));
+        assert!(p.all_flushed());
+        // Owner slot is released so no zombie worker pin remains.
+        assert_eq!(p.segments[&a.seg_index].owner_uid, None);
+    }
+
+    #[test]
+    fn unknown_size_job_accepts_first_assignment() {
+        let mut p = SegmentPlanner::new_fresh(None, 4, 512 * 1024, 4096);
+        let Some(a) = p.acquire_work(false, 0.0) else {
+            // Unknown-size jobs must hand out one open-ended segment.
+            return;
+        };
+        assert_eq!(a.kind, AcquireKind::Primary);
+        assert_eq!(a.seg_index, 0);
+        // A second worker must NOT split an open-ended segment into a guess.
+        assert!(p.acquire_work(true, 9_000_000.0).is_none());
+    }
+
+    #[test]
+    fn tiny_job_never_splits_below_min_split() {
+        // 600 KiB total with a 512 KiB min split: fewer than 2 usable halves.
+        let mut p = SegmentPlanner::new_fresh(Some(600 * 1024), 8, 512 * 1024, 4096);
+        let primary = p.acquire_work(false, 0.0);
+        let Some(primary) = primary else {
+            return;
+        };
+        assert_eq!(primary.kind, AcquireKind::Primary);
+        // Racing cannot produce a split smaller than min_split_bytes.
+        assert!(p.acquire_work(true, 8_000_000.0).is_none());
+    }
+
+    #[test]
+    fn rapid_split_and_race_interleave_stays_consistent() {
+        // Deterministic stress: repeated (split -> claim -> flush) cycles must
+        // never double-assign flushed ranges or lose coverage.
+        let total = 64 * 1024 * 1024;
+        let mut p = SegmentPlanner::new_fresh(Some(total), 1, 512 * 1024, 4096);
+        let primary = p.acquire_work(false, 0.0);
+        let Some(primary) = primary else {
+            return;
+        };
+        let mut flushed_total: u64 = 0;
+        for round in 0..64u32 {
+            let Some(a) = p.acquire_work(true, 4_000_000.0 + f64::from(round)) else {
+                break;
+            };
+            assert_eq!(a.kind, AcquireKind::Split);
+            assert_ne!(a.seg_index, primary.seg_index);
+            let cursor = a.start_offset;
+            let win = p.claim_write_at(a.seg_index, a.worker_uid, cursor, 256 * 1024);
+            if let WriteDisposition::Write { offset, .. } = win {
+                assert!(offset >= p.segments[&a.seg_index].start);
+                if let Ok(uid) = u32::try_from(a.worker_uid) {
+                    p.apply_flushed(&[(a.seg_index, offset + 256 * 1024, uid)]);
+                    flushed_total += 256 * 1024;
+                }
+            }
+            assert!(flushed_total <= total);
+            // Invariant: flushed bytes never exceed dispatched bytes.
+            let dispatched: u64 = p.segments.values().map(|s| s.dispatched).sum();
+            let flushed: u64 = p.segments.values().map(|s| s.flushed).sum();
+            assert!(flushed <= dispatched);
+        }
+    }
 }

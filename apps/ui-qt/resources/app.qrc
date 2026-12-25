@@ -11,7 +11,10 @@
     <file>icons/options.svg</file>
     <file>icons/queue_start.svg</file>
     <file>icons/queue_stop.svg</file>
-    <file>icons/app.svg</file>
+    <file>icons/seaway.svg</file>
+    <file>icons/batch.svg</file>
+    <file>icons/scheduler.svg</file>
+    <file>icons/media.svg</file>
     <file alias="locales/en.json">../../../locales/en.json</file>
     <file alias="locales/fa.json">../../../locales/fa.json</file>
   </qresource>

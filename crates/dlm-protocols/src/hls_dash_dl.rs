@@ -6,25 +6,90 @@ use crate::error::ProtocolAdapterError;
 use crate::hls::{ByteRange, HlsSegment};
 use crate::hls_decrypt::{HlsKey, KeyCache, decrypt_aes128_cbc, iv_for_segment};
 use crate::limits::MAX_SINGLE_SEGMENT_BYTES;
+use bytes::Bytes;
+use dlm_core::HostPolicyRegistry;
 use dlm_core::error::CoreError;
 use dlm_core::http_client::{HttpClient, map_reqwest_err};
 use dlm_core::limiter::SpeedLimiter;
-use dlm_core::retry::backoff_delay;
+use dlm_core::retry::{backoff_delay, parse_retry_after};
 use dlm_core::speed::SpeedEstimator;
 use dlm_proto::HeaderEntry;
 use reqwest::Method;
-use reqwest::header::{HeaderMap, HeaderValue, RANGE};
+use reqwest::StatusCode;
+use reqwest::header::{CONTENT_RANGE, HeaderMap, HeaderValue, RANGE};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 /// Buffered segments larger than this spill to a `NamedTempFile` so a huge
 /// segment window can never spike RAM.
 const MEM_SPILL_THRESHOLD: usize = 8 * 1024 * 1024;
+
+/// Maximum silence tolerated on a segment socket before the read is treated
+/// as stalled (wedged connection) rather than a slow one.
+const READ_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Sleeps for `dur`, aborting immediately when the job is cancelled.
+async fn sleep_cancellable(
+    dur: Duration,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(), ProtocolAdapterError> {
+    tokio::select! {
+        () = tokio::time::sleep(dur) => Ok(()),
+        _ = cancel.changed() => Err(ProtocolAdapterError::Cancelled),
+    }
+}
+
+/// Reads the next body chunk with a hard stall timeout so a wedged socket can
+/// never hang a segment worker forever.
+enum ChunkOutcome {
+    Chunk(Bytes),
+    End,
+    Stalled,
+    Err(CoreError),
+}
+
+async fn next_chunk(resp: &mut reqwest::Response) -> ChunkOutcome {
+    match tokio::time::timeout(READ_STALL_TIMEOUT, resp.chunk()).await {
+        Err(_elapsed) => ChunkOutcome::Stalled,
+        Ok(Err(e)) => ChunkOutcome::Err(map_reqwest_err(&e)),
+        Ok(Ok(None)) => ChunkOutcome::End,
+        Ok(Ok(Some(c))) => ChunkOutcome::Chunk(c),
+    }
+}
+
+/// Strict `206` + `Content-Range` verification for ranged segment requests:
+/// a server that ignores `Range` (plain `200`) or answers a different window
+/// must be rejected instead of silently corrupting the output stream.
+fn verify_partial_response(
+    status: StatusCode,
+    headers: &HeaderMap,
+    br: ByteRange,
+) -> Result<(), CoreError> {
+    if status != StatusCode::PARTIAL_CONTENT {
+        return Err(CoreError::RangeNotSupported(format!(
+            "segment range request returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+    let cr_raw = headers
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| CoreError::RangeNotSupported("missing Content-Range".to_owned()))?;
+    let cr = dlm_core::probe::parse_content_range(cr_raw)
+        .ok_or_else(|| CoreError::RangeNotSupported(format!("invalid Content-Range: {cr_raw}")))?;
+    if cr.start != br.start || cr.end_exclusive < br.end_exclusive {
+        return Err(CoreError::RangeNotSupported(
+            "Content-Range mismatch for segment".to_owned(),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct SegmentDownloadPlan {
@@ -46,6 +111,7 @@ pub struct StreamProgress {
 pub async fn download_segments(
     client: &HttpClient,
     limiter: &Arc<SpeedLimiter>,
+    host_policy: &HostPolicyRegistry,
     plan: &SegmentDownloadPlan,
     part_path: &Path,
     final_path: &Path,
@@ -77,8 +143,10 @@ pub async fn download_segments(
         let written = fetch_one_segment(
             client,
             limiter,
+            host_policy,
             init_url,
             init_range,
+            1,
             &base_headers,
             &mut file,
             cancel,
@@ -95,8 +163,10 @@ pub async fn download_segments(
         let written = fetch_one_segment(
             client,
             limiter,
+            host_policy,
             &seg.url,
             seg.byte_range,
+            1,
             &base_headers,
             &mut file,
             cancel,
@@ -118,11 +188,14 @@ pub async fn download_segments(
     Ok(downloaded_bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_one_segment(
     client: &HttpClient,
     limiter: &Arc<SpeedLimiter>,
+    host_policy: &HostPolicyRegistry,
     raw_url: &str,
     range: Option<ByteRange>,
+    current_cap: u8,
     base_headers: &HeaderMap,
     out_file: &mut std::fs::File,
     cancel: &mut watch::Receiver<bool>,
@@ -149,7 +222,7 @@ async fn fetch_one_segment(
             Ok(r) => r.response,
             Err(e) if e.is_retryable() && attempt < 4 => {
                 last_err = Some(e);
-                tokio::time::sleep(backoff_delay(attempt, None)).await;
+                sleep_cancellable(backoff_delay(attempt, None), cancel).await?;
                 continue;
             }
             Err(e) => return Err(e.into()),
@@ -162,29 +235,59 @@ async fn fetch_one_segment(
                 reason: format!("segment returned HTTP {}", status.as_u16()),
             }));
         }
-        if !status.is_success() {
+        if status.as_u16() == 429 || status.as_u16() == 503 {
+            let wait = parse_retry_after(resp.headers());
+            if let Some(host) = url.host_str() {
+                host_policy.record_rate_limit(host, current_cap);
+            }
             let err = CoreError::HttpStatus(status.as_u16());
-            if err.is_retryable() && attempt < 4 {
+            if attempt < 4 {
                 last_err = Some(err);
-                tokio::time::sleep(backoff_delay(attempt, None)).await;
+                sleep_cancellable(backoff_delay(attempt, wait), cancel).await?;
                 continue;
             }
             return Err(err.into());
         }
+        if !status.is_success() {
+            let err = CoreError::HttpStatus(status.as_u16());
+            if err.is_retryable() && attempt < 4 {
+                last_err = Some(err);
+                sleep_cancellable(backoff_delay(attempt, None), cancel).await?;
+                continue;
+            }
+            return Err(err.into());
+        }
+        if let Some(br) = range {
+            verify_partial_response(status, resp.headers(), br)?;
+        }
 
         let mut seg_bytes = 0u64;
-        while let Some(chunk) = resp.chunk().await.map_err(|e| map_reqwest_err(&e))? {
+        loop {
             if *cancel.borrow() {
                 return Err(ProtocolAdapterError::Cancelled);
             }
-            seg_bytes = seg_bytes.saturating_add(chunk.len() as u64);
-            if seg_bytes > MAX_SINGLE_SEGMENT_BYTES {
-                return Err(ProtocolAdapterError::MalformedManifest(format!(
-                    "segment exceeded {MAX_SINGLE_SEGMENT_BYTES} bytes"
-                )));
+            match next_chunk(&mut resp).await {
+                ChunkOutcome::Chunk(chunk) => {
+                    seg_bytes = seg_bytes.saturating_add(chunk.len() as u64);
+                    if seg_bytes > MAX_SINGLE_SEGMENT_BYTES {
+                        return Err(ProtocolAdapterError::MalformedManifest(format!(
+                            "segment exceeded {MAX_SINGLE_SEGMENT_BYTES} bytes"
+                        )));
+                    }
+                    limiter.acquire(chunk.len(), cancel).await;
+                    out_file.write_all(&chunk)?;
+                }
+                ChunkOutcome::End => break,
+                ChunkOutcome::Err(e) => return Err(e.into()),
+                // A wedged socket cannot be retried mid-stream here: the
+                // partially written bytes already landed in the shared part
+                // file, so a stall must fail the stream instead of corrupting it.
+                ChunkOutcome::Stalled => {
+                    return Err(ProtocolAdapterError::Core(CoreError::Network(
+                        "segment read stalled".to_owned(),
+                    )));
+                }
             }
-            limiter.acquire(chunk.len(), cancel).await;
-            out_file.write_all(&chunk)?;
         }
         return Ok(seg_bytes);
     }
@@ -202,7 +305,11 @@ enum SegmentData {
 
 /// Fetches one segment (with optional byte range), decrypts AES-128-CBC when
 /// `key` is set, and spills buffers over `MEM_SPILL_THRESHOLD` to a temp file.
-#[allow(clippy::too_many_arguments)]
+/// Unencrypted segments spill **incrementally during the chunk loop** so RAM
+/// never holds more than the threshold; encrypted segments must be fully
+/// buffered before decryption (HLS media segments with AES keys are small and
+/// are hard-capped by `MAX_SINGLE_SEGMENT_BYTES`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn fetch_segment_bytes(
     client: &HttpClient,
     limiter: &Arc<SpeedLimiter>,
@@ -212,6 +319,8 @@ async fn fetch_segment_bytes(
     key: Option<&HlsKey>,
     media_sequence: u64,
     base_headers: &Arc<HeaderMap>,
+    host_policy: &HostPolicyRegistry,
+    current_cap: u8,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<SegmentData, ProtocolAdapterError> {
     let url = HttpClient::validate_url(raw_url)?;
@@ -225,7 +334,7 @@ async fn fetch_segment_bytes(
 
     let mut last_err: Option<CoreError> = None;
     let mut buf: Vec<u8> = Vec::new();
-    for attempt in 0..=4u32 {
+    'attempt: for attempt in 0..=4u32 {
         if *cancel.borrow() {
             return Err(ProtocolAdapterError::Cancelled);
         }
@@ -237,7 +346,7 @@ async fn fetch_segment_bytes(
             Ok(r) => r.response,
             Err(e) if e.is_retryable() && attempt < 4 => {
                 last_err = Some(e);
-                tokio::time::sleep(backoff_delay(attempt, None)).await;
+                sleep_cancellable(backoff_delay(attempt, None), cancel).await?;
                 continue;
             }
             Err(e) => return Err(e.into()),
@@ -250,30 +359,90 @@ async fn fetch_segment_bytes(
                 reason: format!("segment returned HTTP {}", status.as_u16()),
             }));
         }
-        if !status.is_success() {
+        if status.as_u16() == 429 || status.as_u16() == 503 {
+            let wait = parse_retry_after(resp.headers());
+            if let Some(host) = url.host_str() {
+                host_policy.record_rate_limit(host, current_cap);
+            }
             let err = CoreError::HttpStatus(status.as_u16());
-            if err.is_retryable() && attempt < 4 {
+            if attempt < 4 {
                 last_err = Some(err);
-                tokio::time::sleep(backoff_delay(attempt, None)).await;
+                sleep_cancellable(backoff_delay(attempt, wait), cancel).await?;
                 continue;
             }
             return Err(err.into());
         }
+        if !status.is_success() {
+            let err = CoreError::HttpStatus(status.as_u16());
+            if err.is_retryable() && attempt < 4 {
+                last_err = Some(err);
+                sleep_cancellable(backoff_delay(attempt, None), cancel).await?;
+                continue;
+            }
+            return Err(err.into());
+        }
+        if let Some(br) = range {
+            verify_partial_response(status, resp.headers(), br)?;
+        }
 
         buf.clear();
         let mut seg_bytes = 0u64;
-        while let Some(chunk) = resp.chunk().await.map_err(|e| map_reqwest_err(&e))? {
+        let mut spill: Option<tempfile::NamedTempFile> = None;
+        let mut stalled = false;
+        loop {
             if *cancel.borrow() {
                 return Err(ProtocolAdapterError::Cancelled);
             }
-            seg_bytes = seg_bytes.saturating_add(chunk.len() as u64);
-            if seg_bytes > MAX_SINGLE_SEGMENT_BYTES {
-                return Err(ProtocolAdapterError::MalformedManifest(format!(
-                    "segment exceeded {MAX_SINGLE_SEGMENT_BYTES} bytes"
-                )));
+            match next_chunk(&mut resp).await {
+                ChunkOutcome::Chunk(chunk) => {
+                    seg_bytes = seg_bytes.saturating_add(chunk.len() as u64);
+                    if seg_bytes > MAX_SINGLE_SEGMENT_BYTES {
+                        return Err(ProtocolAdapterError::MalformedManifest(format!(
+                            "segment exceeded {MAX_SINGLE_SEGMENT_BYTES} bytes"
+                        )));
+                    }
+                    limiter.acquire(chunk.len(), cancel).await;
+                    if let Some(f) = &mut spill {
+                        f.write_all(&chunk)?;
+                    } else {
+                        buf.extend_from_slice(&chunk);
+                        // Incremental spill: as soon as the buffer crosses
+                        // the threshold (and no post-download decryption
+                        // is pending), flush it to disk and stream the
+                        // rest of the body straight into the temp file.
+                        if buf.len() > MEM_SPILL_THRESHOLD && key.is_none() {
+                            let mut f = tempfile::NamedTempFile::new()?;
+                            f.write_all(&buf)?;
+                            buf.clear();
+                            spill = Some(f);
+                        }
+                    }
+                }
+                ChunkOutcome::End => break,
+                ChunkOutcome::Err(e) => return Err(e.into()),
+                // The whole segment is re-requested on retry, so a stall can
+                // safely fall back to the bounded retry loop.
+                ChunkOutcome::Stalled => {
+                    stalled = true;
+                    break;
+                }
             }
-            limiter.acquire(chunk.len(), cancel).await;
-            buf.extend_from_slice(&chunk);
+        }
+        if stalled {
+            let stall_err = CoreError::Network("segment read stalled".to_owned());
+            if attempt < 4 {
+                last_err = Some(stall_err);
+                sleep_cancellable(backoff_delay(attempt, None), cancel).await?;
+                continue 'attempt;
+            }
+            return Err(ProtocolAdapterError::Core(stall_err));
+        }
+
+        if let Some(f) = spill {
+            // Best-effort durability: the spill file is read back by this
+            // process only, so a failed flush is harmless.
+            let _ = f.as_file().sync_data();
+            return Ok(SegmentData::File(f));
         }
 
         if let Some(k) = key {
@@ -287,8 +456,6 @@ async fn fetch_segment_bytes(
         return if buf.len() > MEM_SPILL_THRESHOLD {
             let mut f = tempfile::NamedTempFile::new()?;
             f.write_all(&buf)?;
-            // Best-effort durability: the spill file is read back by this
-            // process only, so a failed flush is harmless.
             let _ = f.as_file().sync_data();
             Ok(SegmentData::File(f))
         } else {
@@ -304,19 +471,14 @@ async fn fetch_segment_bytes(
 /// Streams a fetched segment (RAM or temp file) into the output file.
 fn write_segment_data(out: &mut std::fs::File, data: SegmentData) -> std::io::Result<u64> {
     match data {
-        SegmentData::Mem(v) => {
-            let n = v.len() as u64;
-            out.write_all(&v)?;
-            Ok(n)
+        SegmentData::Mem(bytes) => {
+            out.write_all(&bytes)?;
+            Ok(bytes.len() as u64)
         }
-        SegmentData::File(mut f) => {
-            use std::io::{Read, Seek, SeekFrom};
-            f.seek(SeekFrom::Start(0))?;
-            let mut buf = Vec::with_capacity(MEM_SPILL_THRESHOLD);
-            f.read_to_end(&mut buf)?;
-            let n = buf.len() as u64;
-            out.write_all(&buf)?;
-            Ok(n)
+        SegmentData::File(mut tmp) => {
+            use std::io::{Seek, SeekFrom};
+            tmp.seek(SeekFrom::Start(0))?;
+            std::io::copy(tmp.as_file_mut(), out)
         }
     }
 }
@@ -324,10 +486,11 @@ fn write_segment_data(out: &mut std::fs::File, data: SegmentData) -> std::io::Re
 /// Wave 2: fetches up to `concurrency` segments in parallel (clamped
 /// `1..=16`), decrypts AES-128-CBC inline when `seg.key` is set, and writes
 /// strictly in sequence order to `part_path` (gap-free, in-order commit).
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub async fn download_segments_parallel(
     client: &HttpClient,
     limiter: &Arc<SpeedLimiter>,
+    host_policy: &HostPolicyRegistry,
     plan: &SegmentDownloadPlan,
     part_path: &Path,
     final_path: &Path,
@@ -367,6 +530,8 @@ pub async fn download_segments_parallel(
             None,
             0,
             &base_headers,
+            host_policy,
+            window as u8,
             cancel,
         )
         .await?;
@@ -388,6 +553,7 @@ pub async fn download_segments_parallel(
             let lim = Arc::clone(limiter);
             let kc = key_cache.clone();
             let hdrs = Arc::clone(&base_headers);
+            let hp = host_policy.clone();
             let mut c_rx = cancel.clone();
             tasks.spawn(async move {
                 let res = fetch_segment_bytes(
@@ -399,6 +565,8 @@ pub async fn download_segments_parallel(
                     seg.key.as_ref(),
                     seg.media_sequence,
                     &hdrs,
+                    &hp,
+                    window as u8,
                     &mut c_rx,
                 )
                 .await;
@@ -449,6 +617,7 @@ pub async fn download_segments_parallel(
 pub async fn download_and_mux_av(
     client: &HttpClient,
     limiter: &Arc<SpeedLimiter>,
+    host_policy: &HostPolicyRegistry,
     video_plan: &SegmentDownloadPlan,
     audio_plan: Option<&SegmentDownloadPlan>,
     final_path: &Path,
@@ -457,11 +626,15 @@ pub async fn download_and_mux_av(
     cancel: &mut watch::Receiver<bool>,
     mut on_progress: impl FnMut(StreamProgress),
 ) -> Result<u64, ProtocolAdapterError> {
-    let video_part = final_path.with_extension("video.dlmpart");
-    let video_out = final_path.with_extension("video.tmp");
+    // Collision-free temp names derived from the FULL final path: with_extension
+    // can collide when two variants of the same base name are downloaded.
+    let base = final_path.display();
+    let video_part = std::path::PathBuf::from(format!("{base}.video.dlmpart"));
+    let video_out = std::path::PathBuf::from(format!("{base}.video.tmp"));
     let v_bytes = download_segments_parallel(
         client,
         limiter,
+        host_policy,
         video_plan,
         &video_part,
         &video_out,
@@ -476,11 +649,12 @@ pub async fn download_and_mux_av(
         return Ok(v_bytes);
     };
 
-    let audio_part = final_path.with_extension("audio.dlmpart");
-    let audio_out = final_path.with_extension("audio.tmp");
+    let audio_part = std::path::PathBuf::from(format!("{base}.audio.dlmpart"));
+    let audio_out = std::path::PathBuf::from(format!("{base}.audio.tmp"));
     let a_bytes = download_segments_parallel(
         client,
         limiter,
+        host_policy,
         a_plan,
         &audio_part,
         &audio_out,

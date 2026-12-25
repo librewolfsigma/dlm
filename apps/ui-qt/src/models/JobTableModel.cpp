@@ -36,6 +36,7 @@ QVariant JobTableModel::data(const QModelIndex& index, int role) const {
     if (role == RawStateRole) return j.state;
     if (role == CategoryIdRole) return j.categoryId;
     if (role == QueueIdRole) return j.queueId;
+    if (role == SearchRole) return j.filename + QChar('\n') + j.url;
 
     if (role == SortValueRole) {
         switch (index.column()) {
@@ -138,13 +139,13 @@ void JobTableModel::applyProgressBatch(const QJsonArray& updates) {
         const int row = it.value();
         JobSummary& j = rows_[row];
         j.state = o.value(QStringLiteral("state")).toString(j.state);
-        j.downloadedBytes = static_cast<quint64>(o.value(QStringLiteral("downloaded_bytes")).toDouble(0));
+        j.downloadedBytes = static_cast<quint64>(o.value(QStringLiteral("downloaded_bytes")).toInteger());
         if (o.contains(QStringLiteral("total_bytes")) && !o.value(QStringLiteral("total_bytes")).isNull()) {
-            j.totalBytes = static_cast<quint64>(o.value(QStringLiteral("total_bytes")).toDouble(0));
+            j.totalBytes = static_cast<quint64>(o.value(QStringLiteral("total_bytes")).toInteger());
         }
-        j.speedBps = static_cast<quint64>(o.value(QStringLiteral("speed_bps")).toDouble(0));
+        j.speedBps = static_cast<quint64>(o.value(QStringLiteral("speed_bps")).toInteger());
         if (o.contains(QStringLiteral("eta_seconds")) && !o.value(QStringLiteral("eta_seconds")).isNull()) {
-            j.etaSeconds = static_cast<quint64>(o.value(QStringLiteral("eta_seconds")).toDouble(0));
+            j.etaSeconds = static_cast<quint64>(o.value(QStringLiteral("eta_seconds")).toInteger());
         } else {
             j.etaSeconds.reset();
         }
@@ -222,8 +223,8 @@ bool JobFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourcePa
     }
 
     if (!searchText_.isEmpty()) {
-        const QString filename = idx.data(Qt::DisplayRole).toString();
-        if (!filename.contains(searchText_, Qt::CaseInsensitive)) return false;
+        const QString haystack = idx.data(JobTableModel::SearchRole).toString();
+        if (!haystack.contains(searchText_, Qt::CaseInsensitive)) return false;
     }
     return true;
 }

@@ -22,7 +22,7 @@
     const shadow = host.attachShadow({ mode: "closed" });
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = "Download with DLM";
+    btn.textContent = "Download with Seaway";
     btn.style.cssText = [
       "all: initial",
       "font-family: system-ui, -apple-system, 'Segoe UI', sans-serif",
@@ -52,7 +52,7 @@
       btn.textContent = "Sent";
       void api.runtime.sendMessage({ type: "dlm_send_url", url: src }).then(() => {
         setTimeout(() => {
-          btn.textContent = "Download with DLM";
+          btn.textContent = "Download with Seaway";
         }, 1200);
       });
     });

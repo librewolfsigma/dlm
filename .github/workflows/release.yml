@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   create-release:
@@ -20,7 +22,7 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" \
-                 --title "DLM $GITHUB_REF_NAME" \
+                 --title "Seaway $GITHUB_REF_NAME" \
                  --generate-notes
 
   build:
@@ -102,6 +104,12 @@ jobs:
             tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
           fi
           (cd dist && find . -maxdepth 1 -type f -print0 | xargs -0 sha256sum > "../SHA256SUMS-${{ matrix.label }}.txt")
+      - name: Sigstore provenance attestation (official action)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dlm-${{ matrix.label }}-*
+            SHA256SUMS-${{ matrix.label }}.txt
       - name: Publish packages to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -122,6 +130,13 @@ jobs:
       - run: (cd extension/dist/chromium && zip -r ../../../dlm-ext-chromium-${GITHUB_REF_NAME}.zip .)
       - run: (cd extension/dist/firefox && zip -r ../../../dlm-ext-firefox-${GITHUB_REF_NAME}.zip .)
       - run: sha256sum dlm-ext-*.zip > SHA256SUMS-extension.txt
+      - name: Sigstore provenance attestation (official action)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dlm-ext-chromium-*
+            dlm-ext-firefox-*
+            SHA256SUMS-extension.txt
       - name: Publish extensions to GitHub Release
         uses: softprops/action-gh-release@v2
         with:

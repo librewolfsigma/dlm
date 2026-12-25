@@ -42,5 +42,7 @@ private:
     quint64 nextId_ = 1;
     bool ready_ = false;
     bool triedSpawn_ = false;
+    // Capped reconnect backoff: 500ms -> 1s -> 2s -> 5s (reset on connect).
+    int retryDelayMs_ = 500;
     QHash<quint64, ReplyCallback> pending_;
 };

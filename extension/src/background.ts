@@ -21,17 +21,17 @@ extApi.runtime.onInstalled.addListener(() => {
   extApi.contextMenus.removeAll(() => {
     extApi.contextMenus.create({
       id: MENU_DOWNLOAD_LINK,
-      title: "Download with DLM",
+      title: "Download with Seaway",
       contexts: ["link", "video", "audio", "image"],
     });
     extApi.contextMenus.create({
       id: MENU_DOWNLOAD_PAGE,
-      title: "Send page media URL to DLM",
+      title: "Send page media URL to Seaway",
       contexts: ["page"],
     });
     extApi.contextMenus.create({
       id: MENU_ALL_LINKS,
-      title: "Send all links on page to DLM",
+      title: "Send all links on page to Seaway",
       contexts: ["page"],
     });
   });

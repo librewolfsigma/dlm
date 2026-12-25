@@ -1,21 +1,21 @@
-#define MyAppName "DLM"
+#define MyAppName "Seaway"
 #define MyAppVersion "0.1.0"
 
 [Setup]
 AppId={{7E8B44B1-6B4C-4B2A-9F7A-9B0D31A7C210}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-DefaultDirName={autopf}\DLM
-DefaultGroupName=DLM
-OutputBaseFilename=DLM-Setup-{#MyAppVersion}
-SetupIconFile=..\icons\dlm.ico
+DefaultDirName={autopf}\Seaway
+DefaultGroupName=Seaway
+OutputBaseFilename=Seaway-Setup-{#MyAppVersion}
+SetupIconFile=..\..\apps\ui-qt\resources\seaway.ico
 UninstallDisplayIcon={app}\dlm-ui-qt.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 
 [Tasks]
-Name: "autostart"; Description: "Start DLM daemon automatically when I sign in"; Flags: unchecked
+Name: "autostart"; Description: "Start Seaway daemon automatically when I sign in"; Flags: unchecked
 
 [Files]
 ; Expects `dist\` populated by CI (`windeployqt --release --no-translations dist\dlm-ui-qt.exe`).
@@ -27,7 +27,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\DLM"; Filename: "{app}\dlm-ui-qt.exe"
-Name: "{userstartup}\DLM Daemon"; Filename: "{app}\dlm-daemon.exe"; Tasks: autostart
+Name: "{userstartup}\Seaway Daemon"; Filename: "{app}\dlm-daemon.exe"; Tasks: autostart
 
 [Registry]
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.dlm.host"; ValueType: string; ValueData: "{app}\native-messaging\com.dlm.host.chromium.json"; Flags: uninsdeletekey

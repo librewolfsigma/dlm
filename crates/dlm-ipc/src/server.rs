@@ -112,5 +112,46 @@ fn create_pipe_instance(
     opts.pipe_mode(PipeMode::Byte);
     opts.reject_remote_clients(true);
     opts.first_pipe_instance(first);
-    opts.create(pipe_name)
+
+    // Owner-only DACL (`D:(A;;GA;;;OW)`): only the creating local user gets
+    // GENERIC_ALL on the pipe object. `reject_remote_clients(true)` blocks
+    // remote sessions; the DACL additionally blocks OTHER LOCAL accounts at
+    // the kernel level (e.g. another service account probing the endpoint).
+    #[allow(unsafe_code)]
+    unsafe {
+        use std::ffi::c_void;
+        use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+        let sddl: Vec<u16> = "D:(A;;GA;;;OW)"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        );
+        if ok == 0 || sd.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let res = opts.create_with_security_attributes_raw(
+            pipe_name,
+            &attrs as *const SECURITY_ATTRIBUTES as *mut c_void,
+        );
+        // The descriptor is copied by the kernel during pipe creation, so the
+        // local buffer can be freed regardless of the call outcome.
+        let _ = LocalFree(sd as HLOCAL);
+        res
+    }
 }

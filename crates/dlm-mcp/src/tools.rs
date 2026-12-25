@@ -9,9 +9,10 @@ use dlm_proto::{ChecksumAlgo, ChecksumSpec, JobId, JobState};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::str::FromStr;
 use std::time::Duration;
 
-pub fn call_tool(paths: &IpcPaths, name: &str, args: &Value) -> Value {
+pub fn call_tool(paths: &IpcPaths, name: &str, args: &Value, allow_private: bool) -> Value {
     let mut client = match ensure_client(paths) {
         Ok(c) => c,
         Err(e) => return tool_err(&e),
@@ -23,8 +24,8 @@ pub fn call_tool(paths: &IpcPaths, name: &str, args: &Value) -> Value {
             Ok(other) => tool_err(&format!("unexpected reply: {other:?}")),
             Err(e) => tool_err(&e.to_string()),
         },
-        "dlm_probe_url" => exec_probe(&mut client, args),
-        "dlm_add_download" => exec_add(&mut client, args),
+        "dlm_probe_url" => exec_probe(&mut client, args, allow_private),
+        "dlm_add_download" => exec_add(&mut client, args, allow_private),
         "dlm_list_downloads" => exec_list(&mut client, args),
         "dlm_get_download" => exec_get(&mut client, args),
         "dlm_pause_download" => {
@@ -66,8 +67,8 @@ pub fn call_tool(paths: &IpcPaths, name: &str, args: &Value) -> Value {
     }
 }
 
-fn exec_probe(client: &mut SyncIpcClient, args: &Value) -> Value {
-    let Some(url) = valid_http_url(args, "url") else {
+fn exec_probe(client: &mut SyncIpcClient, args: &Value, allow_private: bool) -> Value {
+    let Some(url) = valid_http_url(args, "url", allow_private) else {
         return tool_err("`url` must be a valid http:// or https:// URL");
     };
     let referer = args
@@ -88,8 +89,8 @@ fn exec_probe(client: &mut SyncIpcClient, args: &Value) -> Value {
     }
 }
 
-fn exec_add(client: &mut SyncIpcClient, args: &Value) -> Value {
-    let Some(url) = valid_http_url(args, "url") else {
+fn exec_add(client: &mut SyncIpcClient, args: &Value, allow_private: bool) -> Value {
+    let Some(url) = valid_http_url(args, "url", allow_private) else {
         return tool_err("`url` must be a valid http:// or https:// URL");
     };
     let save_dir = match args.get("save_dir").and_then(Value::as_str) {
@@ -238,9 +239,58 @@ fn parse_job_id(args: &Value) -> Option<JobId> {
     JobId::parse(args.get("job_id")?.as_str()?).ok()
 }
 
-fn valid_http_url(args: &Value, key: &str) -> Option<String> {
+fn valid_http_url(args: &Value, key: &str, allow_private: bool) -> Option<String> {
     let s = args.get(key)?.as_str()?.trim();
-    is_http_url(s).then(|| s.to_owned())
+    if !is_http_url(s) || rejects_private_network(s, allow_private) {
+        return None;
+    }
+    Some(s.to_owned())
+}
+
+/// SSRF guard: rejects URLs whose host is a loopback, link-local, RFC1918 or
+/// ULA address (or `localhost`) unless the operator passed `--allow-private`.
+fn rejects_private_network(raw_url: &str, allow_private: bool) -> bool {
+    if allow_private {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(raw_url) else {
+        return true;
+    };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let host_low = host.trim_end_matches('.').to_ascii_lowercase();
+    if host_low == "localhost" || host_low.ends_with(".localhost") || host_low == "local" {
+        return true;
+    }
+    // Strip a zone-id suffix before parsing the address part.
+    let addr_part = host_low.split('%').next().unwrap_or(&host_low);
+    let Ok(ip) = std::net::IpAddr::from_str(addr_part) else {
+        // Literal hostnames cannot be resolved synchronously here; the daemon
+        // still applies its own URL policy. Only literal addresses are gated.
+        return false;
+    };
+    let v4 = match ip {
+        std::net::IpAddr::V4(v4) => Some(v4),
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    if let Some(v4) = v4 {
+        return v4.is_loopback()
+            || v4.is_private()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_broadcast()
+            || v4.octets()[0] == 100 && v4.octets()[1] & 0b1100_0000 == 64; // CGNAT 100.64/10
+    }
+    match ip {
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+        std::net::IpAddr::V4(_) => false, // already gated in the v4 branch
+    }
 }
 
 fn is_http_url(raw: &str) -> bool {

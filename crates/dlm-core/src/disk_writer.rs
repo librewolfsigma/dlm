@@ -281,14 +281,14 @@ fn make_sparse(file: &File) -> io::Result<()> {
 }
 
 /// Atomically moves `.dlmpart` into its final destination path.
+///
+/// On Windows this uses `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` with a
+/// bounded retry on sharing violations (antivirus/search-indexer handles),
+/// replacing the old destructive `remove_file`-before-`rename` sequence that
+/// could lose the final file if the process died in between. Cross-device
+/// moves still fall back to copy + `sync_data` + remove.
 pub fn finalize_file(part_path: &Path, final_path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        if final_path.exists() {
-            std::fs::remove_file(final_path)?;
-        }
-    }
-    match std::fs::rename(part_path, final_path) {
+    match atomic_replace(part_path, final_path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             std::fs::copy(part_path, final_path)?;
@@ -298,6 +298,98 @@ pub fn finalize_file(part_path: &Path, final_path: &Path) -> io::Result<()> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// Atomic same-filesystem replace of `final_path` with `part_path`.
+fn atomic_replace(part_path: &Path, final_path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const ERROR_NOT_SAME_DEVICE: i32 = 17;
+
+        let mut src: Vec<u16> = part_path.as_os_str().encode_wide().collect();
+        src.push(0);
+        let mut dst: Vec<u16> = final_path.as_os_str().encode_wide().collect();
+        dst.push(0);
+
+        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        for attempt in 0..5u32 {
+            #[allow(unsafe_code)]
+            // SAFETY: `src` and `dst` are valid NUL-terminated UTF-16 buffers
+            // that outlive the call.
+            let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) };
+            if ok != 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) {
+                // Let the caller's copy+sync+remove fallback take over.
+                return Err(io::Error::from(io::ErrorKind::CrossesDevices));
+            }
+            if matches!(
+                err.raw_os_error(),
+                Some(ERROR_ACCESS_DENIED) | Some(ERROR_SHARING_VIOLATION)
+            ) && attempt < 4
+            {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    50 * u64::from(attempt + 1),
+                ));
+                continue;
+            }
+            return Err(err);
+        }
+        Err(io::Error::other("MoveFileExW exhausted retries"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(part_path, final_path)
+    }
+}
+
+/// Writes the Windows Mark-of-the-Web (`Zone.Identifier` alternate data
+/// stream) so SmartScreen/Explorer treat downloaded executables and documents
+/// as untrusted Internet Zone (ZoneId=3). Always writes ZoneId=3 even when the
+/// source URLs are omitted (privacy mode); non-NTFS filesystems fail silently.
+#[cfg(windows)]
+pub fn write_zone_identifier(
+    final_path: &Path,
+    host_url: Option<&str>,
+    referrer_url: Option<&str>,
+) {
+    use std::io::Write;
+    let sanitize = |s: &str| s.replace(['\r', '\n', '\0'], "");
+    let mut content = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
+    if let Some(r) = referrer_url.map(sanitize).filter(|s| !s.is_empty()) {
+        content.push_str(&format!("ReferrerUrl={r}\r\n"));
+    }
+    if let Some(h) = host_url.map(sanitize).filter(|s| !s.is_empty()) {
+        content.push_str(&format!("HostUrl={h}\r\n"));
+    }
+    let ads_path = format!("{}:Zone.Identifier:$DATA", final_path.display());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(ads_path)
+    {
+        let _ = f.write_all(content.as_bytes());
+    }
+    // Non-NTFS filesystems (FAT32/exFAT) return an error harmlessly; ignore.
+}
+
+/// No-op on non-Windows platforms.
+#[cfg(not(windows))]
+pub fn write_zone_identifier(
+    _final_path: &Path,
+    _host_url: Option<&str>,
+    _referrer_url: Option<&str>,
+) {
 }
 
 #[cfg(test)]

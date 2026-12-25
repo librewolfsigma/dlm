@@ -5,7 +5,7 @@
 use crate::alloc_budget::BufferBudget;
 use crate::checksum::verify_file_checksum;
 use crate::config::{EngineConfig, JobSpec};
-use crate::disk_writer::{finalize_file, spawn_disk_writer};
+use crate::disk_writer::{finalize_file, spawn_disk_writer, write_zone_identifier};
 use crate::error::CoreError;
 use crate::host_policy::HostPolicyRegistry;
 use crate::http_client::HttpClient;
@@ -179,6 +179,12 @@ pub async fn run_job(
     let mirror_pool = if spec.mirrors.is_empty() {
         None
     } else {
+        if spec.mirrors.len() > 16 {
+            tracing::warn!(
+                count = spec.mirrors.len(),
+                "more than 16 mirrors configured; only the first 16 participate in failover"
+            );
+        }
         let mut extras = Vec::with_capacity(spec.mirrors.len().min(16));
         for m in spec.mirrors.iter().take(16) {
             match HttpClient::validate_url(m) {
@@ -209,9 +215,14 @@ pub async fn run_job(
         1
     };
 
-    let make_checkpoint = |p: &Arc<Mutex<SegmentPlanner>>| -> CheckpointPayload {
-        let segs = p.lock().map(|g| g.snapshot()).unwrap_or_default();
-        CheckpointPayload {
+    let make_checkpoint = |p: &Arc<Mutex<SegmentPlanner>>| -> Result<CheckpointPayload, CoreError> {
+        // Mutex poisoning here means a worker panicked mid-download: surface it
+        // to the caller instead of silently emitting an empty checkpoint.
+        let segs = p
+            .lock()
+            .map(|g| g.snapshot())
+            .map_err(|_| CoreError::Internal("segment planner mutex poisoned".to_owned()))?;
+        Ok(CheckpointPayload {
             final_url: final_url_str.clone(),
             total_bytes,
             supports_ranges,
@@ -220,7 +231,7 @@ pub async fn run_job(
             last_modified: last_modified.clone(),
             mime_type: mime_type.clone(),
             segments: segs,
-        }
+        })
     };
 
     callbacks.on_state(
@@ -319,6 +330,7 @@ pub async fn run_job(
             cancel: inner_cancel.clone(),
             worker_speed: WorkerSpeed::new(),
             mirrors: mirror_pool.clone(),
+            max_connections: spec.max_connections,
         };
         workers.spawn(run_worker(worker_id, w_ctx));
     }
@@ -373,7 +385,12 @@ pub async fn run_job(
                     if let Ok(mut g) = planner.lock() {
                         g.apply_flushed(&flushed);
                     }
-                    callbacks.on_checkpoint(make_checkpoint(&planner));
+                    match make_checkpoint(&planner) {
+                        Ok(cp) => callbacks.on_checkpoint(cp),
+                        Err(e) => {
+                            tracing::error!(error = %e, "checkpoint skipped: planner mutex poisoned");
+                        }
+                    }
                 }
             }
             _ = cancel.changed() => {
@@ -391,14 +408,22 @@ pub async fn run_job(
         Err(e) => {
             return JobOutcome::Failed {
                 error: e,
-                checkpoint: Some(make_checkpoint(&planner)),
+                checkpoint: make_checkpoint(&planner).ok(),
             };
         }
     };
     if let Ok(mut g) = planner.lock() {
         g.apply_flushed(&final_flushed);
     }
-    let cp = make_checkpoint(&planner);
+    let cp = match make_checkpoint(&planner) {
+        Ok(cp) => cp,
+        Err(e) => {
+            return JobOutcome::Failed {
+                error: e,
+                checkpoint: None,
+            };
+        }
+    };
 
     if let Some(err) = first_error {
         return match err {
@@ -550,6 +575,13 @@ async fn finish_and_verify(
             checkpoint: None,
         };
     }
+    // Windows Mark-of-the-Web: ZoneId=3 always; source URLs recorded for the
+    // "show file origin" UI (stripped of CR/LF by the writer itself).
+    write_zone_identifier(
+        &spec.final_path,
+        Some(final_url.as_str()),
+        spec.referer.as_deref(),
+    );
 
     JobOutcome::Completed {
         final_url,

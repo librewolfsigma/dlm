@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "DLM Integration",
+  "name": "Seaway Integration",
   "version": "0.1.0",
-  "description": "Hands browser downloads and captured media streams directly to DLM.",
+  "description": "Hands browser downloads and captured media streams directly to Seaway.",
   "permissions": [
     "downloads",
     "cookies",
@@ -22,7 +22,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "DLM Integration",
+    "default_title": "Seaway Integration",
     "default_popup": "popup.html"
   },
   "content_scripts": [

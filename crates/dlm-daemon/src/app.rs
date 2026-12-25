@@ -1100,6 +1100,42 @@ impl DaemonApp {
         Ok(())
     }
 
+    /// Pauses every job of one queue (queued rows + active handles). Used by
+    /// the scheduler when a queue's scheduled window exits so nothing keeps
+    /// running (or starts) outside the window.
+    pub async fn pause_queue_jobs(self: &Arc<Self>, queue_id: &str) {
+        let qid_owned = queue_id.to_owned();
+        let inflight = self
+            .db
+            .call(move |s| s.inflight_job_ids_for_queue(&qid_owned))
+            .await
+            .unwrap_or_default();
+        let now = now_unix();
+        let qid_owned2 = queue_id.to_owned();
+        let paused_rows = self
+            .db
+            .call(move |s| s.pause_queued_jobs_for_queue(&qid_owned2, now))
+            .await
+            .unwrap_or(0);
+        if paused_rows > 0 {
+            tracing::debug!(queue = %queue_id, paused_rows, "scheduled window exit paused queued jobs");
+        }
+
+        let targets: Vec<JobId> = {
+            let map = self.active.lock().map(|m| {
+                m.keys()
+                    .filter(|id| inflight.iter().any(|s| s == &id.to_string()))
+                    .copied()
+                    .collect()
+            });
+            map.unwrap_or_default()
+        };
+        for id in targets {
+            let _ = self.clone().pause_job(id).await;
+        }
+        self.pump_scheduler().await;
+    }
+
     async fn resume_job(self: &Arc<Self>, job_id: JobId) -> Result<(), ProtocolError> {
         let existing = self
             .db
@@ -1585,6 +1621,7 @@ async fn run_media_download(
     dlm_protocols::download_segments_parallel(
         client,
         &app.global_limiter,
+        &app.host_policy,
         &plan,
         part_path,
         final_path,

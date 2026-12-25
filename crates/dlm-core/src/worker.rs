@@ -54,6 +54,9 @@ pub struct WorkerContext {
     pub worker_speed: WorkerSpeed,
     /// Health-scored mirror pool (`None` = single-URL job, legacy behavior).
     pub mirrors: Option<MirrorPool>,
+    /// Job-level connection ceiling (from `JobSpec::max_connections`); seeds
+    /// the host-policy lookup instead of a hardcoded global cap.
+    pub max_connections: u8,
 }
 
 impl std::fmt::Debug for WorkerContext {
@@ -111,7 +114,9 @@ impl WorkerSpeed {
 pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), CoreError> {
     #![allow(clippy::too_many_lines)]
 
-    let mut active_cap_hint = ctx.host_policy.effective_connections(&ctx.host, 32);
+    let mut active_cap_hint = ctx
+        .host_policy
+        .effective_connections(&ctx.host, ctx.max_connections);
     ctx.worker_speed = WorkerSpeed::new();
 
     loop {

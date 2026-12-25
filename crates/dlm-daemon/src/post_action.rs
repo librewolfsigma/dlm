@@ -47,6 +47,8 @@ fn spawn_platform_sleep() {
 }
 #[cfg(target_os = "macos")]
 fn spawn_platform_hibernate() {
+    // macOS exposes no user-space hibernate toggle; log the fallback clearly.
+    tracing::warn!("hibernate requested on macOS: falling back to `pmset sleepnow` (plain sleep)");
     spawn_quiet("pmset", &["sleepnow"]);
 }
 #[cfg(target_os = "macos")]
@@ -59,11 +61,21 @@ fn spawn_platform_shutdown() {
 
 #[cfg(windows)]
 fn spawn_platform_sleep() {
-    spawn_quiet("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"]);
+    #[allow(unsafe_code)]
+    // SAFETY: plain bool flags, no pointers. bHibernate=false, bForce=false,
+    // bWakeupEventsDisabled=false. Replaces the fragile rundll32 invocation.
+    unsafe {
+        let _ = windows_sys::Win32::System::Power::SetSuspendState(false, false, false);
+    }
 }
 #[cfg(windows)]
 fn spawn_platform_hibernate() {
-    spawn_quiet("shutdown.exe", &["/h"]);
+    #[allow(unsafe_code)]
+    // SAFETY: plain bool flags, no pointers. bHibernate=true, bForce=false,
+    // bWakeupEventsDisabled=false.
+    unsafe {
+        let _ = windows_sys::Win32::System::Power::SetSuspendState(true, false, false);
+    }
 }
 #[cfg(windows)]
 fn spawn_platform_shutdown() {

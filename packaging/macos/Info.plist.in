@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- DLM.app bundle Info.plist template. @MIN_OS_VERSION@ / @APP_VERSION@
+<!-- Seaway.app bundle Info.plist template. @MIN_OS_VERSION@ / @APP_VERSION@
      are substituted by build_dmg.sh. -->
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>DLM</string>
+  <string>Seaway</string>
   <key>CFBundleDisplayName</key>
-  <string>DLM Download Manager</string>
+  <string>Seaway Download Manager</string>
   <key>CFBundleIdentifier</key>
   <string>io.dlm.DLM</string>
   <key>CFBundleVersion</key>
@@ -19,7 +19,7 @@
   <key>CFBundleExecutable</key>
   <string>dlm-ui-qt</string>
   <key>CFBundleIconFile</key>
-  <string>dlm.icns</string>
+  <string>seaway.icns</string>
   <key>LSMinimumSystemVersion</key>
   <string>@MIN_OS_VERSION@</string>
   <key>LSApplicationCategoryType</key>

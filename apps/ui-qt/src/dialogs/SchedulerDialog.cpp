@@ -37,7 +37,10 @@ SchedulerDialog::SchedulerDialog(DaemonClient* client, QWidget* parent)
     postCombo_->addItem(loc.t(QStringLiteral("dialog.scheduler.post_none")), QStringLiteral("none"));
     postCombo_->addItem(loc.t(QStringLiteral("dialog.scheduler.post_exit")), QStringLiteral("exit"));
     postCombo_->addItem(loc.t(QStringLiteral("dialog.scheduler.post_sleep")), QStringLiteral("sleep"));
+#ifndef Q_OS_MACOS
+    // macOS has no user-space hibernate toggle: hide the option entirely.
     postCombo_->addItem(loc.t(QStringLiteral("dialog.scheduler.post_hibernate")), QStringLiteral("hibernate"));
+#endif
     postCombo_->addItem(loc.t(QStringLiteral("dialog.scheduler.post_shutdown")), QStringLiteral("shutdown"));
 
     auto* form = new QFormLayout();

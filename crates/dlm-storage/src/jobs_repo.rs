@@ -143,8 +143,14 @@ impl Storage {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            conds.push("(filename LIKE ? OR url LIKE ?)");
-            let pat = format!("%{s}%");
+            // Escape LIKE metacharacters so user input cannot inject `%`/`_`
+            // wildcards (and a literal backslash stays a literal).
+            let escaped = s
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            conds.push("(filename LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')");
+            let pat = format!("%{escaped}%");
             args.push(pat.clone());
             args.push(pat);
         }
@@ -172,6 +178,44 @@ impl Storage {
             .query_map(rusqlite::params_from_iter(args.iter()), map_stored_job)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok((rows, total.max(0) as u64))
+    }
+
+    /// Counts jobs of a queue that ended in `failed` or `needs_browser_auth`.
+    /// The scheduler uses the delta vs. the window baseline to suppress
+    /// shutdown/sleep post-actions when a queue finished with errors.
+    pub fn failed_or_auth_count_for_queue(&self, queue_id: &str) -> Result<u64, StorageError> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM jobs WHERE queue_id = ?1 AND state IN ('failed', 'needs_browser_auth')",
+            params![queue_id],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// Flips all queued jobs of a queue to `paused` so work does not start
+    /// outside its scheduled window.
+    pub fn pause_queued_jobs_for_queue(
+        &self,
+        queue_id: &str,
+        now_unix: i64,
+    ) -> Result<u64, StorageError> {
+        let n = self.conn().execute(
+            "UPDATE jobs SET state = 'paused', updated_at = ?2 WHERE queue_id = ?1 AND state = 'queued'",
+            params![queue_id, now_unix],
+        )?;
+        Ok(n as u64)
+    }
+
+    /// Lists ids of in-flight jobs (downloading/probing/verifying) of a queue
+    /// so the scheduler can cancel their active handles on window exit.
+    pub fn inflight_job_ids_for_queue(&self, queue_id: &str) -> Result<Vec<String>, StorageError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id FROM jobs WHERE queue_id = ?1 AND state IN ('downloading', 'probing', 'verifying')",
+        )?;
+        let ids = stmt
+            .query_map(params![queue_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids)
     }
 
     pub fn update_job_state(
