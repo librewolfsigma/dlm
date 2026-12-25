@@ -39,11 +39,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      # Toolchain comes from rust-toolchain.toml (rustup auto-installs 1.100.1
-      # with rustfmt+clippy on first use; a separate toolchain action here
-      # conflicts with that auto-install on some runner images).
+      # Pin the toolchain once, sequentially (parallel rustup invocations race
+      # on some runner images). rustfmt+clippy are required because the
+      # release jobs run the full `scripts/release_check.py` gate suite.
       - name: Install pinned toolchain (sequential, avoids rustup races)
-        run: rustup toolchain install 1.100.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       # aqt-built Qt 6.8 mac binaries link the SDK-removed AGL framework, so
       # macOS uses Homebrew Qt (links OpenGL.framework) instead.
       - name: Install Qt 6 (Homebrew)
@@ -66,7 +66,9 @@ jobs:
         run: choco install ninja -y
       - run: python3 scripts/release_check.py
       - run: python3 locales/check_keys.py
-      - run: cargo build --release --workspace
+      # `scripts/release_check.py` already runs the full gate suite including
+      # `cargo build --release --workspace`; only the Qt UI needs explicit steps
+      # (fresh CI runners have no build-qt directory, so that gate self-skips).
       - name: Build Qt 6 UI
         shell: bash
         run: |
