@@ -30,17 +30,53 @@ pub struct RedirectedResponse {
 
 impl HttpClient {
     pub fn new(config: &EngineConfig) -> Result<Self, CoreError> {
+        let apply_proxy =
+            |mut b: reqwest::ClientBuilder| -> Result<reqwest::ClientBuilder, CoreError> {
+                match config.proxy.mode {
+                    dlm_proto::settings::ProxyMode::None => {
+                        b = b.no_proxy();
+                    }
+                    // Keep reqwest's default system/environment proxy detection.
+                    dlm_proto::settings::ProxyMode::System => {}
+                    dlm_proto::settings::ProxyMode::Http
+                    | dlm_proto::settings::ProxyMode::Socks5 => {
+                        let url = config
+                            .proxy
+                            .endpoint_url()
+                            .map_err(|e| CoreError::InvalidUrl(e.to_owned()))?
+                            .ok_or_else(|| {
+                                CoreError::InvalidUrl("missing proxy endpoint".to_owned())
+                            })?;
+                        let mut p = reqwest::Proxy::all(&url)
+                            .map_err(|e| CoreError::InvalidUrl(format!("bad proxy URL: {e}")))?;
+                        if let Some(user) =
+                            config.proxy.username.as_deref().filter(|s| !s.is_empty())
+                        {
+                            let pass = config.proxy.password.as_deref().unwrap_or("");
+                            p = p.basic_auth(user, pass);
+                        }
+                        let bypass = config.proxy.bypass_hosts.trim();
+                        if !bypass.is_empty() {
+                            p = p.no_proxy(reqwest::NoProxy::from_string(bypass));
+                        }
+                        b = b.no_proxy().proxy(p);
+                    }
+                }
+                Ok(b)
+            };
         let builder = || {
-            Client::builder()
-                .connect_timeout(config.connect_timeout)
-                .redirect(reqwest::redirect::Policy::none())
-                .tcp_nodelay(true)
-                .pool_max_idle_per_host(32)
+            apply_proxy(
+                Client::builder()
+                    .connect_timeout(config.connect_timeout)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .tcp_nodelay(true)
+                    .pool_max_idle_per_host(32),
+            )
         };
-        let inner = builder()
+        let inner = builder()?
             .build()
             .map_err(|e| CoreError::Network(format!("failed to build HTTP client: {e}")))?;
-        let inner_h1 = builder()
+        let inner_h1 = builder()?
             .http1_only()
             .build()
             .map_err(|e| CoreError::Network(format!("failed to build HTTP/1.1 client: {e}")))?;

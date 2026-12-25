@@ -51,6 +51,9 @@ enum Cmd {
         /// Default: one HTTP/1.1 socket per connection (multi-socket).
         #[arg(long)]
         http2: bool,
+        /// Alternative mirror URLs for health-scored failover (repeatable).
+        #[arg(long = "mirror", value_name = "URL")]
+        mirrors: Vec<String>,
         #[arg(short, long)]
         quiet: bool,
     },
@@ -159,10 +162,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             referer,
             user_agent,
             http2,
+            mirrors,
             quiet,
         } => {
             cmd_get(
-                url, out, conns, limit, sha256, referer, user_agent, http2, quiet,
+                url, out, conns, limit, sha256, referer, user_agent, http2, mirrors, quiet,
             )
             .await
         }
@@ -263,6 +267,7 @@ async fn cmd_get(
     referer: Option<String>,
     user_agent: Option<String>,
     http2: bool,
+    mirrors: Vec<String>,
     quiet: bool,
 ) -> Result<(), String> {
     let cfg = EngineConfig::default();
@@ -296,6 +301,11 @@ async fn cmd_get(
         max_connections: conns.clamp(1, 32),
         speed_limit_bps: limit,
         expected_checksum: sha256.map(|h| (ChecksumAlgo::Sha256, h)),
+        mirrors: mirrors
+            .into_iter()
+            .take(16)
+            .filter(|m| HttpClient::validate_url(m).is_ok())
+            .collect(),
         resume: None,
         // Multi-socket HTTP/1.1 by default; `--http2` opts into multiplexing.
         force_http1: !http2,
@@ -382,6 +392,7 @@ async fn cmd_add(
                 algo: ChecksumAlgo::Sha256,
                 hex_digest: h,
             }),
+            mirrors: Vec::new(),
             start_immediately: !paused,
         }))
         .await

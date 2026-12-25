@@ -10,7 +10,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes.workspace = true
 bytes.workspace = true
+cbc.workspace = true
 dlm-core.workspace = true
 dlm-proto.workspace = true
 reqwest.workspace = true

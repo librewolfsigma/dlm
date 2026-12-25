@@ -68,7 +68,9 @@ pub struct DaemonApp {
     pub db: AsyncDb,
     pub settings: RwLock<AppSettings>,
     pub engine_config: RwLock<EngineConfig>,
-    pub http_client: HttpClient,
+    /// Hot-swappable client: rebuilt immediately when `settings.proxy` changes
+    /// (Wave 1) so proxy edits apply without restarting the daemon.
+    pub http_client: RwLock<HttpClient>,
     pub host_policy: HostPolicyRegistry,
     pub global_budget: BufferBudget,
     pub global_limiter: Arc<SpeedLimiter>,
@@ -139,6 +141,7 @@ impl DaemonApp {
             per_job_buffer_budget_bytes: settings.per_job_buffer_budget_bytes as usize,
             default_user_agent: settings.user_agent.clone(),
             force_http1_for_segments: settings.force_http1_for_segments,
+            proxy: settings.proxy.clone(),
             ..EngineConfig::default()
         };
         let http_client = HttpClient::new(&engine_config)?;
@@ -153,7 +156,7 @@ impl DaemonApp {
             db,
             settings: RwLock::new(settings),
             engine_config: RwLock::new(engine_config),
-            http_client,
+            http_client: RwLock::new(http_client),
             host_policy: HostPolicyRegistry::new(),
             global_budget,
             global_limiter,
@@ -271,8 +274,9 @@ impl DaemonApp {
                 user_agent,
                 headers,
             } => {
+                let client = self.http_client.read().await.clone();
                 let outcome = probe_url(
-                    &self.http_client,
+                    &client,
                     &url,
                     referer.as_deref(),
                     user_agent.as_deref(),
@@ -451,8 +455,29 @@ impl DaemonApp {
                 settings.sanitize();
                 self.global_limiter
                     .set_rate(settings.global_speed_limit_bps);
-                self.engine_config.write().await.force_http1_for_segments =
-                    settings.force_http1_for_segments;
+                // Wave 1: rebuild the HTTP client immediately when the proxy
+                // settings changed so edits apply without a daemon restart.
+                // Credentials are never logged — only the build result is.
+                let proxy_changed = self.settings.read().await.proxy != settings.proxy;
+                {
+                    let mut ec = self.engine_config.write().await;
+                    ec.force_http1_for_segments = settings.force_http1_for_segments;
+                    ec.proxy = settings.proxy.clone();
+                }
+                if proxy_changed {
+                    let ec = self.engine_config.read().await.clone();
+                    match HttpClient::new(&ec) {
+                        Ok(client) => {
+                            *self.http_client.write().await = client;
+                        }
+                        Err(e) => {
+                            return Err(ProtocolError::new(
+                                ErrorCode::InvalidRequest,
+                                format!("invalid proxy settings: {e}"),
+                            ));
+                        }
+                    }
+                }
                 let save_copy = settings.clone();
                 *self.settings.write().await = settings;
                 let now = now_unix();
@@ -585,6 +610,7 @@ impl DaemonApp {
                         max_connections,
                         speed_limit_bps: None,
                         checksum: None,
+                        mirrors: Vec::new(),
                         start_immediately,
                     };
                     let job = self.add_job(add).await?;
@@ -743,6 +769,7 @@ impl DaemonApp {
             description: req.description,
             checksum_algo: algo,
             expected_checksum: exp_hex,
+            mirrors: validate_mirrors(req.mirrors)?,
             now_unix: now,
         };
 
@@ -840,6 +867,7 @@ impl DaemonApp {
             description: None,
             checksum_algo: None,
             expected_checksum: None,
+            mirrors: Vec::new(),
             now_unix: now,
         };
 
@@ -864,7 +892,7 @@ impl DaemonApp {
         let latest_tick = Arc::new(Mutex::new(None));
 
         let app = Arc::clone(self);
-        let client = self.http_client.clone();
+        let client = self.http_client.read().await.clone();
         let out_dir = save_dir.clone();
         let fixed_name = filename.clone().filter(|s| !s.trim().is_empty());
         let fmt = format_selector.clone();
@@ -1214,7 +1242,7 @@ impl DaemonApp {
 
         let app = Arc::clone(self);
         let config = self.engine_config.read().await.clone();
-        let client = self.http_client.clone();
+        let client = self.http_client.read().await.clone();
         let policy = self.host_policy.clone();
         let g_budget = self.global_budget.clone();
         let g_limiter = Arc::clone(&self.global_limiter);
@@ -1422,6 +1450,16 @@ async fn run_media_download(
     use dlm_protocols::ProtocolAdapterError;
 
     if dlm_protocols::find_tool("yt-dlp").is_some() {
+        // Wave 1: forward the configured proxy to yt-dlp without ever logging
+        // credentials (the endpoint URL contains no embedded auth).
+        let proxy_url = app
+            .engine_config
+            .read()
+            .await
+            .proxy
+            .endpoint_url()
+            .ok()
+            .flatten();
         let args = dlm_protocols::ytdlp::YtdlpDownloadArgs {
             url: url.to_owned(),
             format_selector: format_selector.to_owned(),
@@ -1430,6 +1468,7 @@ async fn run_media_download(
             referer: referer.map(ToOwned::to_owned),
             user_agent: user_agent.map(ToOwned::to_owned),
             netscape_cookies: None,
+            proxy_url,
         };
         let tick_ref = Arc::clone(tick);
         dlm_protocols::ytdlp::download_media(&args, cancel, move |p| {
@@ -1503,12 +1542,17 @@ async fn run_media_download(
             target_duration_secs: 0.0,
             is_vod: true,
             encryption_method: None,
+            media_sequence: 0,
             init_map: best.init_url.clone(),
             segments: best.segments.clone(),
         }
     };
 
-    if let Some(method) = &media.encryption_method {
+    // AES-128 segments carry their key reference and are decrypted inline by
+    // the parallel fetcher; any other method (SAMPLE-AES, DRM) is refused.
+    if let Some(method) = &media.encryption_method
+        && method != "AES-128"
+    {
         return Err(ProtocolAdapterError::UnsupportedEncryption(method.clone()));
     }
 
@@ -1534,12 +1578,17 @@ async fn run_media_download(
             *guard = Some(t);
         }
     };
-    dlm_protocols::download_segments(
+    let concurrency = {
+        let settings = app.settings.read().await;
+        usize::from(settings.default_connections_per_job.clamp(1, 16))
+    };
+    dlm_protocols::download_segments_parallel(
         client,
         &app.global_limiter,
         &plan,
         part_path,
         final_path,
+        concurrency,
         cancel,
         &mut on_progress,
     )
@@ -1811,6 +1860,7 @@ fn job_spec_from_stored(
             .summary
             .checksum_algo
             .zip(stored.summary.expected_checksum.clone()),
+        mirrors: stored.mirrors.clone(),
         resume,
         force_http1,
     }
@@ -1822,6 +1872,16 @@ fn remove_regular_file(path: &Path) {
     {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// Validates up to 16 user-supplied mirror URLs (http/https only).
+fn validate_mirrors(mirrors: Vec<String>) -> Result<Vec<String>, ProtocolError> {
+    let mut validated = Vec::with_capacity(mirrors.len().min(16));
+    for m in mirrors.into_iter().take(16) {
+        HttpClient::validate_url(&m).map_err(|e| e.to_protocol_error())?;
+        validated.push(m);
+    }
+    Ok(validated)
 }
 
 fn storage_err(e: &StorageError) -> ProtocolError {

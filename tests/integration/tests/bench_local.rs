@@ -140,6 +140,7 @@ async fn run_once(
         max_connections: conns,
         speed_limit_bps: None,
         expected_checksum: Some((ChecksumAlgo::Sha256, expected_sha.to_owned())),
+        mirrors: Vec::new(),
         resume: None,
         force_http1: true,
     };

@@ -23,6 +23,8 @@ pub struct EngineConfig {
     /// connection). HTTP/2 multiplexes all segments over one socket, which
     /// throttles aggregate throughput on many servers.
     pub force_http1_for_segments: bool,
+    /// Configurable HTTP/HTTPS/SOCKS5(h) proxy applied to both clients (Wave 1).
+    pub proxy: dlm_proto::settings::ProxySettings,
 }
 
 impl Default for EngineConfig {
@@ -42,6 +44,7 @@ impl Default for EngineConfig {
             per_job_buffer_budget_bytes: 8 * 1024 * 1024,
             default_user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
             force_http1_for_segments: true,
+            proxy: dlm_proto::settings::ProxySettings::default(),
         }
     }
 }
@@ -73,4 +76,6 @@ pub struct JobSpec {
     /// Per-job resolution of `EngineConfig::force_http1_for_segments`
     /// (daemon settings / `dlm-cli get --http2`).
     pub force_http1: bool,
+    /// Alternative mirror URLs for health-scored failover (Wave 2).
+    pub mirrors: Vec<String>,
 }

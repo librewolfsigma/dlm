@@ -49,6 +49,8 @@ pub struct YtdlpDownloadArgs {
     pub referer: Option<String>,
     pub user_agent: Option<String>,
     pub netscape_cookies: Option<String>,
+    /// Credential-free proxy endpoint forwarded as `--proxy` (Wave 1).
+    pub proxy_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +249,7 @@ pub async fn probe_media(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn download_media(
     args: &YtdlpDownloadArgs,
     cancel: &mut watch::Receiver<bool>,
@@ -296,6 +299,9 @@ pub async fn download_media(
     }
     if let Some(ua) = args.user_agent.as_deref().filter(|s| !s.is_empty()) {
         cmd.arg("--user-agent").arg(ua);
+    }
+    if let Some(p) = args.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+        cmd.arg("--proxy").arg(p);
     }
     cmd.arg("--").arg(&args.url);
     cmd.stdin(Stdio::null())

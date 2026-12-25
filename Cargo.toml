@@ -9,6 +9,8 @@ members = [
     "crates/dlm-native-host",
     "crates/dlm-cli",
     "crates/dlm-protocols",
+    "crates/dlm-bench",
+    "crates/dlm-mcp",
     "tests/integration",
 ]
 
@@ -30,12 +32,17 @@ bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
 libc = "0.2"
-md-5 = "0.10"
+# 0.11 aligns with sha2 0.11 (digest 0.11), eliminating duplicate digest/crypto-common builds.
+md-5 = "0.11"
 mimalloc = "0.1"
 # reqwest 0.13 uses `rustls` (NOT `rustls-tls`).
 # Intentionally disable gzip/brotli/deflate/zstd so HTTP byte-ranges
 # always correspond 1:1 to on-disk offsets.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+# `socks` enables configurable socks5/socks5h proxies (remote DNS by default).
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy", "socks"] }
+# Wave 2: RFC 8216 AES-128-CBC HLS segment decryption (cipher 0.5.x API).
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
 # rusqlite 0.43 bundled compiles SQLite >= 3.54.1 (fixes RUSTSEC-2026-0459).
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }

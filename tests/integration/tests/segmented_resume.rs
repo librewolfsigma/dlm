@@ -147,6 +147,7 @@ async fn resumes_after_midstream_drop_and_matches_sha256() {
         max_connections: 4,
         speed_limit_bps: None,
         expected_checksum: Some((ChecksumAlgo::Sha256, expected_sha.clone())),
+        mirrors: Vec::new(),
         resume: None,
         force_http1: true,
     };
@@ -228,6 +229,7 @@ async fn detects_cloudflare_html_challenge_instead_of_saving_iso() {
         max_connections: 4,
         speed_limit_bps: None,
         expected_checksum: None,
+        mirrors: Vec::new(),
         resume: None,
         force_http1: true,
     };

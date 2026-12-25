@@ -2,11 +2,15 @@
 //! Keeps blocking file I/O and `sync_data()` completely off Tokio worker threads,
 //! holds RAII `BudgetLease` until bytes are written, and reports flushed offsets
 //! strictly AFTER `sync_data()` completes.
+//!
+//! Wave 1: contiguous out-of-order coalescing via `SegFlushState` — even when two
+//! adjacent non-overlapping chunks land 1 ms out of order (race handoff), the
+//! reported `flushed` offset stays strictly gap-free.
 
 use crate::alloc_budget::BudgetLease;
 use crate::error::CoreError;
 use bytes::Bytes;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -16,25 +20,69 @@ use tokio::sync::{mpsc, oneshot};
 pub enum WriterMsg {
     Write {
         seg_index: u32,
+        seg_start: u64,
         offset: u64,
         data: Bytes,
         _lease: BudgetLease,
     },
-    /// Calls `file.sync_data()` and replies with confirmed contiguous high-water
-    /// end offset per segment index written so far.
+    /// Calls `file.sync_data()` and replies with confirmed contiguous
+    /// `(seg_index, contig_flushed, acked_writes)` per segment written so far.
     FlushAndReport {
-        reply: oneshot::Sender<io::Result<Vec<(u32, u64)>>>,
+        reply: oneshot::Sender<io::Result<Vec<(u32, u64, u32)>>>,
     },
+}
+
+/// Gap-free flush tracking for one segment: out-of-order writes are buffered
+/// in `pending` and only advance `contig_flushed` when the gap fills.
+#[derive(Debug)]
+struct SegFlushState {
+    contig_flushed: u64,
+    /// Non-contiguous `[offset -> end]` ranges waiting for a preceding gap.
+    pending: BTreeMap<u64, u64>,
+    unacked_writes: u32,
+}
+
+impl SegFlushState {
+    fn new(flushed_start: u64) -> Self {
+        Self {
+            contig_flushed: flushed_start,
+            pending: BTreeMap::new(),
+            unacked_writes: 0,
+        }
+    }
+
+    fn record(&mut self, off: u64, end: u64) {
+        self.unacked_writes = self.unacked_writes.saturating_add(1);
+        if off == self.contig_flushed {
+            if end > self.contig_flushed {
+                self.contig_flushed = end;
+            }
+            while let Some(next_end) = self.pending.remove(&self.contig_flushed) {
+                if next_end > self.contig_flushed {
+                    self.contig_flushed = next_end;
+                }
+            }
+        } else if off > self.contig_flushed {
+            self.pending
+                .entry(off)
+                .and_modify(|e| {
+                    if end > *e {
+                        *e = end;
+                    }
+                })
+                .or_insert(end);
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct DiskWriterHandle {
     pub tx: mpsc::Sender<WriterMsg>,
-    join: std::thread::JoinHandle<io::Result<Vec<(u32, u64)>>>,
+    join: std::thread::JoinHandle<io::Result<Vec<(u32, u64, u32)>>>,
 }
 
 impl DiskWriterHandle {
-    pub async fn flush_and_report(&self) -> Result<Vec<(u32, u64)>, CoreError> {
+    pub async fn flush_and_report(&self) -> Result<Vec<(u32, u64, u32)>, CoreError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(WriterMsg::FlushAndReport { reply: reply_tx })
@@ -47,7 +95,7 @@ impl DiskWriterHandle {
     }
 
     /// Drops sender so writer drains all enqueued chunks, calls `sync_data()`, and exits.
-    pub async fn finish(self) -> Result<Vec<(u32, u64)>, CoreError> {
+    pub async fn finish(self) -> Result<Vec<(u32, u64, u32)>, CoreError> {
         drop(self.tx);
         let join = self.join;
         tokio::task::spawn_blocking(move || {
@@ -65,6 +113,7 @@ pub fn spawn_disk_writer(
     prealloc_len: Option<u64>,
     truncate_fresh: bool,
     channel_capacity: usize,
+    initial_flushed: Vec<(u32, u64)>,
 ) -> Result<DiskWriterHandle, CoreError> {
     if let Some(parent) = part_path.parent()
         && !parent.as_os_str().is_empty()
@@ -96,30 +145,38 @@ pub fn spawn_disk_writer(
 
     let join = std::thread::Builder::new()
         .name("dlm-disk-writer".to_owned())
-        .spawn(move || writer_loop(&file, &mut rx))
+        .spawn(move || writer_loop(&file, &mut rx, initial_flushed))
         .map_err(CoreError::DiskIo)?;
 
     Ok(DiskWriterHandle { tx, join })
 }
 
-fn writer_loop(file: &File, rx: &mut mpsc::Receiver<WriterMsg>) -> io::Result<Vec<(u32, u64)>> {
-    let mut high_water: BTreeMap<u32, u64> = BTreeMap::new();
+fn writer_loop(
+    file: &File,
+    rx: &mut mpsc::Receiver<WriterMsg>,
+    initial_flushed: Vec<(u32, u64)>,
+) -> io::Result<Vec<(u32, u64, u32)>> {
+    let mut states: HashMap<u32, SegFlushState> = initial_flushed
+        .into_iter()
+        .map(|(idx, flushed)| (idx, SegFlushState::new(flushed)))
+        .collect();
     let mut dirty = false;
 
     while let Some(msg) = rx.blocking_recv() {
         match msg {
             WriterMsg::Write {
                 seg_index,
+                seg_start,
                 offset,
                 data,
                 _lease,
             } => {
                 write_all_at(file, offset, &data)?;
                 let end = offset.saturating_add(data.len() as u64);
-                let entry = high_water.entry(seg_index).or_insert(end);
-                if end > *entry {
-                    *entry = end;
-                }
+                let state = states
+                    .entry(seg_index)
+                    .or_insert_with(|| SegFlushState::new(seg_start));
+                state.record(offset, end);
                 dirty = true;
                 // `_lease` drops here, returning RAM budget permit to workers.
             }
@@ -127,10 +184,10 @@ fn writer_loop(file: &File, rx: &mut mpsc::Receiver<WriterMsg>) -> io::Result<Ve
                 let res = if dirty {
                     file.sync_data().map(|()| {
                         dirty = false;
-                        high_water.iter().map(|(&k, &v)| (k, v)).collect()
+                        drain_report(&mut states)
                     })
                 } else {
-                    Ok(high_water.iter().map(|(&k, &v)| (k, v)).collect())
+                    Ok(drain_report(&mut states))
                 };
                 let _ = reply.send(res);
             }
@@ -141,7 +198,20 @@ fn writer_loop(file: &File, rx: &mut mpsc::Receiver<WriterMsg>) -> io::Result<Ve
     if dirty {
         file.sync_data()?;
     }
-    Ok(high_water.into_iter().collect())
+    Ok(drain_report(&mut states))
+}
+
+/// Reports each segment's confirmed contiguous offset and resets its
+/// unacked-write counter (every write since the last reply is now acked).
+fn drain_report(states: &mut HashMap<u32, SegFlushState>) -> Vec<(u32, u64, u32)> {
+    states
+        .iter_mut()
+        .map(|(&idx, st)| {
+            let acked = st.unacked_writes;
+            st.unacked_writes = 0;
+            (idx, st.contig_flushed, acked)
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -226,5 +296,28 @@ pub fn finalize_file(part_path: &Path, final_path: &Path) -> io::Result<()> {
             std::fs::remove_file(part_path)
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_order_chunks_coalesce_gap_free() {
+        let mut st = SegFlushState::new(0);
+        // Chunk C lands before B: stays pending.
+        st.record(128, 192);
+        assert_eq!(st.contig_flushed, 0);
+        // Chunk A fills the gap and coalesces C.
+        st.record(0, 64);
+        assert_eq!(st.contig_flushed, 64);
+        st.record(64, 128);
+        assert_eq!(st.contig_flushed, 192);
+        assert_eq!(st.unacked_writes, 3);
+        // Duplicate/late chunk below the high-water mark neither moves the
+        // cursor nor records a bogus pending range.
+        st.record(0, 32);
+        assert_eq!(st.contig_flushed, 192);
     }
 }

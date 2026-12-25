@@ -11,10 +11,11 @@ use crate::host_policy::HostPolicyRegistry;
 use crate::http_client::HttpClient;
 use crate::limiter::SpeedLimiter;
 use crate::metrics::JobMetrics;
+use crate::mirrors::MirrorPool;
 use crate::probe::probe_url;
 use crate::segmenter::SegmentPlanner;
 use crate::speed::SpeedEstimator;
-use crate::worker::{WorkerContext, run_worker};
+use crate::worker::{WorkerContext, WorkerSpeed, run_worker};
 use dlm_proto::{JobState, SegmentSnapshot};
 use reqwest::header::HeaderValue;
 use std::sync::{Arc, Mutex};
@@ -172,6 +173,27 @@ pub async fn run_job(
         .unwrap_or_default()
         .to_ascii_lowercase();
 
+    // Wave 2: validate mirrors up front and build the health-scored failover
+    // pool. Bytes must never be mixed from a mismatched file, so every mirror
+    // is checked against `expected_total` at request-validation time.
+    let mirror_pool = if spec.mirrors.is_empty() {
+        None
+    } else {
+        let mut extras = Vec::with_capacity(spec.mirrors.len().min(16));
+        for m in spec.mirrors.iter().take(16) {
+            match HttpClient::validate_url(m) {
+                Ok(u) => extras.push(u),
+                Err(e) => {
+                    return JobOutcome::Failed {
+                        error: CoreError::InvalidUrl(format!("invalid mirror URL `{m}`: {e}")),
+                        checkpoint: None,
+                    };
+                }
+            }
+        }
+        Some(MirrorPool::new(final_url.clone(), extras))
+    };
+
     // Strong ETag preferred for If-Range; fall back to Last-Modified (RFC 9110 §13.1.5).
     let if_range_value = if etag_is_strong {
         etag.as_deref().and_then(|e| HeaderValue::from_str(e).ok())
@@ -215,6 +237,7 @@ pub async fn run_job(
             Some(0),
             true,
             config.writer_channel_capacity,
+            planner.initial_flushed_map(),
         ) {
             Ok(w) => w,
             Err(e) => {
@@ -234,11 +257,16 @@ pub async fn run_job(
     }
 
     let planner = Arc::new(Mutex::new(planner));
+    let initial_flushed = match planner.lock() {
+        Ok(g) => g.initial_flushed_map(),
+        Err(_) => Vec::new(),
+    };
     let writer = match spawn_disk_writer(
         &spec.part_path,
         total_bytes,
         truncate_fresh,
         config.writer_channel_capacity,
+        initial_flushed,
     ) {
         Ok(w) => w,
         Err(e) => {
@@ -289,6 +317,8 @@ pub async fn run_job(
             host_policy: host_policy.clone(),
             metrics: Arc::clone(&metrics),
             cancel: inner_cancel.clone(),
+            worker_speed: WorkerSpeed::new(),
+            mirrors: mirror_pool.clone(),
         };
         workers.spawn(run_worker(worker_id, w_ctx));
     }

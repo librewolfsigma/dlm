@@ -63,6 +63,85 @@ const fn default_true() -> bool {
     true
 }
 
+/// Proxy selection mode. `System` keeps reqwest's default environment/system
+/// proxy detection; `None` explicitly disables all proxies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    None,
+    #[default]
+    System,
+    Http,
+    Socks5,
+}
+
+/// Configurable HTTP/HTTPS/SOCKS5 proxy settings (Wave 1).
+/// The password is never logged and is excluded from `Debug` output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySettings {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Never logged or exposed in `Debug`.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Comma-separated bypass hosts/suffixes (e.g. `localhost, 127.0.0.1, .local`).
+    #[serde(default)]
+    pub bypass_hosts: String,
+    /// When `true`, uses `socks5h://` so DNS resolves through the proxy
+    /// (prevents DNS leaks on SOCKS5).
+    #[serde(default = "default_true")]
+    pub remote_dns: bool,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::System,
+            host: String::new(),
+            port: 0,
+            username: None,
+            password: None,
+            bypass_hosts: String::new(),
+            remote_dns: true,
+        }
+    }
+}
+
+impl ProxySettings {
+    /// Validates host/port and formats a safe proxy URL WITHOUT embedded
+    /// credentials (auth is applied out-of-band by the HTTP client builder).
+    /// Returns `Ok(None)` for `None`/`System` modes.
+    pub fn endpoint_url(&self) -> Result<Option<String>, &'static str> {
+        let scheme = match self.mode {
+            ProxyMode::None | ProxyMode::System => return Ok(None),
+            ProxyMode::Http => "http",
+            ProxyMode::Socks5 if self.remote_dns => "socks5h",
+            ProxyMode::Socks5 => "socks5",
+        };
+        let host = self.host.trim();
+        if host.is_empty() || self.port == 0 {
+            return Err("proxy host and port are required");
+        }
+        if host.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '/' | '@' | '?' | '#' | '\\')
+        }) {
+            return Err("invalid characters in proxy host");
+        }
+        let formatted_host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        Ok(Some(format!("{scheme}://{formatted_host}:{}", self.port)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // flat DTO mirrored 1:1 by the wire/SQLite JSON and the Qt UI
 pub struct AppSettings {
@@ -91,6 +170,10 @@ pub struct AppSettings {
     /// Default: `true`. Opt out via `dlm-cli get --http2` or the UI checkbox.
     #[serde(default = "default_true")]
     pub force_http1_for_segments: bool,
+    /// Configurable HTTP/HTTPS/SOCKS5(h) proxy (Wave 1). Serialized with serde
+    /// defaults so existing SQLite rows load unchanged (zero migration).
+    #[serde(default)]
+    pub proxy: ProxySettings,
 }
 
 impl Default for AppSettings {
@@ -110,6 +193,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
             force_http1_for_segments: true,
+            proxy: ProxySettings::default(),
         }
     }
 }

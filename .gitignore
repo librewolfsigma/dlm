@@ -1,0 +1,25 @@
+# Rust build artifacts
+/target/
+
+# CMake / Qt build directory
+apps/ui-qt/build-qt/
+
+# Node / extension build artifacts
+extension/node_modules/
+extension/dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local runtime data
+.env
+*.dlmpart
+*.local/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+aqtinstall.log

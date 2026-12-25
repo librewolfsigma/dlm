@@ -1,5 +1,10 @@
-//! Single range worker loop: acquires work/stolen segments, enforces `206` + `Content-Range`,
-//! acquires bounded RAM permits, obeys global/per-job speed limiters, and retries cleanly.
+//! Single range worker loop: acquires work/stolen/raced segments, enforces `206` +
+//! `Content-Range`, acquires bounded RAM permits, obeys global/per-job speed
+//! limiters, fails over across mirrors, and retries cleanly.
+//!
+//! Wave 1: Engine v2 flow (`WorkAssignment`, `claim_write_at`, per-worker EWMA
+//! speed feeding speed-weighted splits, no retries for failed racers).
+//! Wave 2: health-scored mirror failover with cross-origin credential stripping.
 
 use crate::alloc_budget::BufferBudget;
 use crate::auth_detect::check_needs_browser_auth;
@@ -10,14 +15,20 @@ use crate::host_policy::HostPolicyRegistry;
 use crate::http_client::{HttpClient, map_reqwest_err};
 use crate::limiter::SpeedLimiter;
 use crate::metrics::JobMetrics;
+use crate::mirrors::MirrorPool;
 use crate::probe::parse_content_range;
 use crate::retry::{backoff_delay, parse_retry_after};
-use crate::segmenter::SegmentPlanner;
+use crate::segmenter::{AcquireKind, SegmentPlanner, WorkAssignment, WriteDisposition};
 use reqwest::header::{CONTENT_RANGE, HeaderMap, HeaderValue, IF_RANGE, RANGE};
 use reqwest::{Method, StatusCode};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use url::Url;
+
+/// Connect timeout cap for `AcquireKind::Race` hedge connections: a racer that
+/// cannot even connect within 5 s is useless; the primary keeps retrying.
+const RACE_CONNECT_CAP: Duration = Duration::from_secs(5);
 
 pub struct WorkerContext {
     pub config: EngineConfig,
@@ -39,6 +50,10 @@ pub struct WorkerContext {
     pub host_policy: HostPolicyRegistry,
     pub metrics: Arc<JobMetrics>,
     pub cancel: watch::Receiver<bool>,
+    /// Per-worker EWMA throughput feeding speed-weighted splits (Engine v2).
+    pub worker_speed: WorkerSpeed,
+    /// Health-scored mirror pool (`None` = single-URL job, legacy behavior).
+    pub mirrors: Option<MirrorPool>,
 }
 
 impl std::fmt::Debug for WorkerContext {
@@ -53,8 +68,51 @@ impl std::fmt::Debug for WorkerContext {
     }
 }
 
+/// Per-worker EWMA throughput sampler feeding speed-weighted splits: a fast
+/// worker announces itself to the planner and steals proportionally more.
+#[derive(Debug)]
+pub struct WorkerSpeed {
+    ewma_bps: f64,
+    bytes_since: u64,
+    last_sample: Instant,
+}
+
+impl Default for WorkerSpeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkerSpeed {
+    pub fn new() -> Self {
+        Self {
+            ewma_bps: 0.0,
+            bytes_since: 0,
+            last_sample: Instant::now(),
+        }
+    }
+
+    fn record(&mut self, bytes: u64) {
+        self.bytes_since = self.bytes_since.saturating_add(bytes);
+        let elapsed = self.last_sample.elapsed().as_secs_f64();
+        if elapsed >= 0.2 {
+            let inst = self.bytes_since as f64 / elapsed;
+            self.bytes_since = 0;
+            self.last_sample = Instant::now();
+            self.ewma_bps = if self.ewma_bps <= 0.0 {
+                inst
+            } else {
+                0.35 * inst + 0.65 * self.ewma_bps
+            };
+        }
+    }
+}
+
 pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), CoreError> {
+    #![allow(clippy::too_many_lines)]
+
     let mut active_cap_hint = ctx.host_policy.effective_connections(&ctx.host, 32);
+    ctx.worker_speed = WorkerSpeed::new();
 
     loop {
         if *ctx.cancel.borrow() {
@@ -66,20 +124,34 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
                 .planner
                 .lock()
                 .map_err(|_| CoreError::Internal("segment planner mutex poisoned".to_owned()))?;
-            planner.acquire_work(ctx.supports_ranges && ctx.expected_total.is_some())
+            planner.acquire_work(
+                ctx.supports_ranges && ctx.expected_total.is_some(),
+                ctx.worker_speed.ewma_bps,
+            )
         };
 
-        let Some((seg_idx, mut cur_offset, seg_end)) = work else {
+        let Some(wa) = work else {
             return Ok(());
         };
+        let is_race = wa.kind == AcquireKind::Race;
 
         let mut attempt = 0u32;
+        let mut cur_offset = wa.start_offset;
         let result: Result<(), CoreError> = loop {
             if *ctx.cancel.borrow() {
                 break Ok(());
             }
 
-            let step = stream_segment(&mut ctx, seg_idx, cur_offset, seg_end).await;
+            // Re-read the live segment end on every attempt: a retried segment
+            // must never re-request a tail that was stolen by a split.
+            let end_now = {
+                let planner = ctx.planner.lock().map_err(|_| {
+                    CoreError::Internal("segment planner mutex poisoned".to_owned())
+                })?;
+                planner.segment_end(wa.seg_index)
+            };
+
+            let step = stream_segment(&mut ctx, &wa, cur_offset, end_now, is_race).await;
 
             match step {
                 Ok(new_offset) => {
@@ -89,6 +161,11 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
                 Err((err, progressed_to, retry_after)) => {
                     if matches!(err, CoreError::Cancelled) {
                         break Ok(());
+                    }
+                    // Racers never retry: a failed hedge simply goes back to
+                    // `acquire_work`; only the primary owns retry/backoff.
+                    if is_race {
+                        break Err(err);
                     }
                     if progressed_to > cur_offset {
                         cur_offset = progressed_to;
@@ -118,7 +195,7 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
                     let wait = backoff_delay(attempt, retry_after);
                     tracing::debug!(
                         worker = worker_id,
-                        seg = seg_idx,
+                        seg = wa.seg_index,
                         attempt,
                         wait_ms = wait.as_millis() as u64,
                         "retrying segment after error: {err}"
@@ -140,13 +217,29 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
             // completion; a mid-stream cancel must release the segment so a
             // later resume can re-run it from the checkpoint.
             if result.is_ok() && !ctx.supports_ranges && !*ctx.cancel.borrow() {
-                planner.mark_stream_finished(seg_idx);
+                planner.mark_stream_finished(wa.seg_index, wa.worker_uid);
             } else {
-                planner.release_worker(seg_idx);
+                planner.release_worker(wa.seg_index, wa.worker_uid);
             }
         }
 
-        result?;
+        if let Err(err) = result {
+            if !is_race {
+                return Err(err);
+            }
+            // A failed racer must never fail the job: swallow the error,
+            // back off briefly, and look for other work.
+            ctx.metrics.add_retry();
+            tracing::debug!(
+                worker = worker_id,
+                seg = wa.seg_index,
+                "race hedge failed, releasing worker: {err}"
+            );
+            tokio::select! {
+                () = tokio::time::sleep(backoff_delay(1, None)) => {}
+                _ = ctx.cancel.changed() => return Ok(()),
+            }
+        }
     }
 }
 
@@ -154,22 +247,27 @@ type StreamErr = (CoreError, u64, Option<std::time::Duration>);
 
 async fn stream_segment(
     ctx: &mut WorkerContext,
-    seg_idx: u32,
+    wa: &WorkAssignment,
     start_offset: u64,
     initial_end: Option<u64>,
+    is_race: bool,
 ) -> Result<u64, StreamErr> {
-    let Some(resp) = open_segment_response(ctx, start_offset, initial_end).await? else {
+    let Some(resp) = open_segment_response(ctx, wa, start_offset, initial_end, is_race).await?
+    else {
         return Ok(start_offset);
     };
-    pump_segment_body(ctx, seg_idx, resp, start_offset).await
+    pump_segment_body(ctx, wa, resp, start_offset).await
 }
 
-/// Sends the (optionally ranged) GET and validates status, `Content-Range`,
-/// and total-size agreement before any body byte is trusted.
+/// Sends the (optionally ranged) GET, validates status, `Content-Range`, and
+/// total-size agreement before any body byte is trusted — failing over across
+/// mirrors when the active mirror is unhealthy or serving a different file.
 async fn open_segment_response(
     ctx: &mut WorkerContext,
+    wa: &WorkAssignment,
     start_offset: u64,
     initial_end: Option<u64>,
+    is_race: bool,
 ) -> Result<Option<reqwest::Response>, StreamErr> {
     let mut extra = HeaderMap::new();
     let use_range = ctx.supports_ranges && (start_offset > 0 || initial_end.is_some());
@@ -194,24 +292,108 @@ async fn open_segment_response(
             extra.insert(IF_RANGE, ir.clone());
         }
     }
+    let connect_cap = if is_race {
+        ctx.config.connect_timeout.min(RACE_CONNECT_CAP)
+    } else {
+        ctx.config.connect_timeout
+    };
 
-    let req_fut = ctx.client.send_following_redirects_for(
-        force_h1,
-        Method::GET,
-        ctx.url.clone(),
-        &ctx.base_headers,
-        &extra,
-    );
+    let Some(pool) = ctx.mirrors.clone() else {
+        let fallback_url = ctx.url.clone();
+        let resp = request_one(
+            &ctx.client,
+            &ctx.filename,
+            ctx.expected_total,
+            &mut ctx.cancel,
+            fallback_url,
+            &ctx.base_headers,
+            &extra,
+            force_h1,
+            connect_cap,
+            start_offset,
+        )
+        .await?;
+        return Ok(Some(resp));
+    };
+
+    // Mirror failover loop: rejectable mirror failures (wrong file, hard
+    // connection errors, 5xx) are recorded and the next mirror is tried.
+    let mut avoid: Option<usize> = None;
+    let mut last_err: Option<StreamErr> = None;
+    for _ in 0..pool.len() {
+        let (mirror_idx, mirror_url) = pool.pick(avoid);
+        let headers = pool.headers_for_mirror(&ctx.base_headers, &mirror_url);
+        match request_one(
+            &ctx.client,
+            &ctx.filename,
+            ctx.expected_total,
+            &mut ctx.cancel,
+            mirror_url.clone(),
+            &headers,
+            &extra,
+            force_h1,
+            connect_cap,
+            start_offset,
+        )
+        .await
+        {
+            Ok(resp) => return Ok(Some(resp)),
+            Err((err, _, retry_after)) => {
+                let rejectable = match &err {
+                    CoreError::RemoteFileChanged(_)
+                    | CoreError::TooManyRedirects(_)
+                    | CoreError::Timeout
+                    | CoreError::Network(_) => true,
+                    CoreError::HttpStatus(s) => *s >= 500,
+                    _ => false,
+                };
+                if !rejectable {
+                    return Err((err, start_offset, retry_after));
+                }
+                pool.record_failure(mirror_idx);
+                tracing::debug!(
+                    seg = wa.seg_index,
+                    mirror = mirror_idx,
+                    "mirror rejected, failing over: {err}"
+                );
+                avoid = Some(mirror_idx);
+                last_err = Some((err, start_offset, retry_after));
+            }
+        }
+    }
+    Err(last_err.unwrap_or((
+        CoreError::Internal("mirror pool exhausted without error".to_owned()),
+        start_offset,
+        None,
+    )))
+}
+
+/// Sends one request to one URL and validates the segment contract.
+#[allow(clippy::too_many_arguments)]
+async fn request_one(
+    client: &HttpClient,
+    filename: &str,
+    expected_total: Option<u64>,
+    cancel: &mut watch::Receiver<bool>,
+    url: Url,
+    base_headers: &HeaderMap,
+    extra: &HeaderMap,
+    force_h1: bool,
+    connect_cap: Duration,
+    start_offset: u64,
+) -> Result<reqwest::Response, StreamErr> {
+    let req_fut =
+        client.send_following_redirects_for(force_h1, Method::GET, url, base_headers, extra);
 
     let redirected = tokio::select! {
-        res = tokio::time::timeout(ctx.config.connect_timeout, req_fut) => {
+        res = tokio::time::timeout(connect_cap, req_fut) => {
             match res {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => return Err((e, start_offset, None)),
                 Err(_) => return Err((CoreError::Timeout, start_offset, None)),
             }
         }
-        _ = ctx.cancel.changed() => {
+        _ = cancel.changed() => {
             return Err((CoreError::Cancelled, start_offset, None));
         }
     };
@@ -220,7 +402,7 @@ async fn open_segment_response(
     let status = resp.status();
     let retry_after = parse_retry_after(resp.headers());
 
-    if let Some(reason) = check_needs_browser_auth(status, resp.headers(), &ctx.filename) {
+    if let Some(reason) = check_needs_browser_auth(status, resp.headers(), filename) {
         return Err((
             CoreError::NeedsBrowserAuth {
                 status: Some(status.as_u16()),
@@ -232,21 +414,21 @@ async fn open_segment_response(
     }
 
     validate_segment_response(
-        ctx,
+        expected_total,
         status,
         resp.headers(),
-        use_range,
+        extra.contains_key(&RANGE),
         start_offset,
         retry_after,
     )?;
 
-    Ok(Some(resp))
+    Ok(resp)
 }
 
 /// Enforces the `206` + `Content-Range` + total-size contract for ranged
 /// requests, and plain success for full-body requests.
 fn validate_segment_response(
-    ctx: &WorkerContext,
+    expected_total: Option<u64>,
     status: StatusCode,
     headers: &HeaderMap,
     use_range: bool,
@@ -305,7 +487,7 @@ fn validate_segment_response(
                 None,
             ));
         }
-        if let (Some(expected), Some(actual)) = (ctx.expected_total, cr.total)
+        if let (Some(expected), Some(actual)) = (expected_total, cr.total)
             && expected != actual
         {
             return Err((
@@ -327,10 +509,10 @@ fn validate_segment_response(
 }
 
 /// Pumps the validated response body into the disk writer with RAM permits,
-/// limiter pacing, and claim-checked positional writes.
+/// limiter pacing, claim-checked positional writes, and worker speed tracking.
 async fn pump_segment_body(
     ctx: &mut WorkerContext,
-    seg_idx: u32,
+    wa: &WorkAssignment,
     mut resp: reqwest::Response,
     start_offset: u64,
 ) -> Result<u64, StreamErr> {
@@ -370,7 +552,7 @@ async fn pump_segment_body(
             let piece = bytes.split_to(take);
 
             // Authorize exact write slice under planner mutex BEFORE sending.
-            let claim = {
+            let disposition = {
                 let mut planner = ctx.planner.lock().map_err(|_| {
                     (
                         CoreError::Internal("planner mutex poisoned".to_owned()),
@@ -378,18 +560,30 @@ async fn pump_segment_body(
                         None,
                     )
                 })?;
-                planner.claim_write(seg_idx, piece.len())
-            };
-            let Some(claim) = claim else {
-                // Another worker stole the tail of our segment; stop cleanly.
-                return Ok(cur);
+                planner.claim_write_at(wa.seg_index, wa.worker_uid, cur, piece.len())
             };
 
-            let send_bytes = if claim.accepted_len < piece.len() {
-                piece.slice(..claim.accepted_len)
-            } else {
-                piece
+            let (write_offset, skip_front, accepted_len, reached_end) = match disposition {
+                WriteDisposition::Write {
+                    offset,
+                    skip_front,
+                    accepted_len,
+                    reached_end,
+                } => (offset, skip_front, accepted_len, reached_end),
+                // Chunk already claimed by the rival owner within catch-up
+                // window: drop the bytes and keep reading.
+                WriteDisposition::Discard { new_cursor } => {
+                    cur = new_cursor;
+                    continue;
+                }
+                // Lost the race or the segment finished: drop this slower
+                // socket cleanly and let the planner reassign work.
+                WriteDisposition::Preempted | WriteDisposition::Done => {
+                    return Ok(cur);
+                }
             };
+
+            let send_bytes = piece.slice(skip_front..skip_front + accepted_len);
             let len = send_bytes.len();
 
             ctx.global_limiter.acquire(len, &mut ctx.cancel).await;
@@ -402,8 +596,9 @@ async fn pump_segment_body(
             };
 
             let msg = WriterMsg::Write {
-                seg_index: seg_idx,
-                offset: claim.offset,
+                seg_index: wa.seg_index,
+                seg_start: wa.start_byte,
+                offset: write_offset,
                 data: send_bytes,
                 _lease: lease,
             };
@@ -416,9 +611,10 @@ async fn pump_segment_body(
             }
 
             ctx.metrics.add_bytes(len as u64);
-            cur = claim.offset.saturating_add(len as u64);
+            ctx.worker_speed.record(len as u64);
+            cur = write_offset.saturating_add(len as u64);
 
-            if claim.reached_end {
+            if reached_end {
                 return Ok(cur);
             }
         }

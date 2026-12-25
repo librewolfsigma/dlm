@@ -53,6 +53,9 @@ pub struct AddJobRequest {
     pub speed_limit_bps: Option<u64>,
     #[serde(default)]
     pub checksum: Option<ChecksumSpec>,
+    /// Alternative mirror URLs for health-scored failover (Wave 2).
+    #[serde(default)]
+    pub mirrors: Vec<String>,
     #[serde(default = "default_true")]
     pub start_immediately: bool,
 }

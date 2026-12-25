@@ -138,6 +138,7 @@ pub fn to_add_job(
         max_connections: None,
         speed_limit_bps: None,
         checksum: None,
+        mirrors: Vec::new(),
         start_immediately,
     })
 }

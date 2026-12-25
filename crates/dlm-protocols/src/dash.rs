@@ -27,6 +27,7 @@ pub struct DashManifest {
     pub representations: Vec<DashRepresentation>,
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn parse_mpd(xml_body: &str, base_url: &Url) -> Result<DashManifest, ProtocolAdapterError> {
     let root = parse_xml(xml_body)?;
     if root.local_name() != "MPD" {
@@ -99,6 +100,8 @@ pub fn parse_mpd(xml_body: &str, base_url: &Url) -> Result<DashManifest, Protoco
                                 url: rep_base.into(),
                                 duration_secs: duration_secs.unwrap_or(0.0),
                                 byte_range: None,
+                                media_sequence: 0,
+                                key: None,
                             }],
                         )
                     } else {
@@ -108,6 +111,8 @@ pub fn parse_mpd(xml_body: &str, base_url: &Url) -> Result<DashManifest, Protoco
                                 url: rep_base.into(),
                                 duration_secs: duration_secs.unwrap_or(0.0),
                                 byte_range: None,
+                                media_sequence: 0,
+                                key: None,
                             }],
                         )
                     };
@@ -212,6 +217,8 @@ fn expand_segment_template(
                     url: resolve_http_url(base, &rel)?,
                     duration_secs: d as f64 / timescale as f64,
                     byte_range: None,
+                    media_sequence: 0,
+                    key: None,
                 });
                 cur_t = cur_t.saturating_add(d);
                 num = num.saturating_add(1);
@@ -239,6 +246,8 @@ fn expand_segment_template(
                 url: resolve_http_url(base, &rel)?,
                 duration_secs: dur_s as f64 / timescale as f64,
                 byte_range: None,
+                media_sequence: 0,
+                key: None,
             });
         }
     }
@@ -276,6 +285,8 @@ fn expand_segment_list(
             url,
             duration_secs: 0.0,
             byte_range: br,
+            media_sequence: 0,
+            key: None,
         });
     }
     Ok((init, segments))

@@ -1,0 +1,16 @@
+[package]
+name = "dlm-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dlm-core.workspace = true
+dlm-proto.workspace = true
+mimalloc.workspace = true
+tokio.workspace = true

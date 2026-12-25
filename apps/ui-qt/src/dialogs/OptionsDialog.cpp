@@ -102,6 +102,56 @@ OptionsDialog::OptionsDialog(const QJsonObject& currentSettings, DaemonClient* c
     connLayout->addLayout(connForm);
     connLayout->addStretch(1);
 
+    // ---- Proxy tab (Wave 1) ----
+    const QJsonObject proxyCfg = base_.value(QStringLiteral("proxy")).toObject();
+
+    proxyModeCombo_ = new QComboBox(this);
+    proxyModeCombo_->addItem(loc.t(QStringLiteral("dialog.options.proxy_mode_none")), QStringLiteral("none"));
+    proxyModeCombo_->addItem(loc.t(QStringLiteral("dialog.options.proxy_mode_system")), QStringLiteral("system"));
+    proxyModeCombo_->addItem(loc.t(QStringLiteral("dialog.options.proxy_mode_http")), QStringLiteral("http"));
+    proxyModeCombo_->addItem(loc.t(QStringLiteral("dialog.options.proxy_mode_socks5")), QStringLiteral("socks5"));
+    const QString curMode = proxyCfg.value(QStringLiteral("mode")).toString(QStringLiteral("system"));
+    const int mi = proxyModeCombo_->findData(curMode);
+    if (mi >= 0) proxyModeCombo_->setCurrentIndex(mi);
+
+    proxyHostEdit_ = new QLineEdit(proxyCfg.value(QStringLiteral("host")).toString(), this);
+    proxyHostEdit_->setLayoutDirection(Qt::LeftToRight);
+    proxyHostEdit_->setPlaceholderText(QStringLiteral("proxy.example.com"));
+
+    proxyPortSpin_ = new QSpinBox(this);
+    proxyPortSpin_->setRange(0, 65535);
+    proxyPortSpin_->setValue(proxyCfg.value(QStringLiteral("port")).toInt(0));
+
+    proxyUserEdit_ = new QLineEdit(proxyCfg.value(QStringLiteral("username")).toString(), this);
+    proxyUserEdit_->setLayoutDirection(Qt::LeftToRight);
+
+    proxyPassEdit_ = new QLineEdit(proxyCfg.value(QStringLiteral("password")).toString(), this);
+    proxyPassEdit_->setEchoMode(QLineEdit::Password);
+    proxyPassEdit_->setLayoutDirection(Qt::LeftToRight);
+
+    proxyBypassEdit_ = new QLineEdit(
+        proxyCfg.value(QStringLiteral("bypass_hosts")).toString(
+            QStringLiteral("localhost, 127.0.0.1, .local")),
+        this);
+    proxyBypassEdit_->setLayoutDirection(Qt::LeftToRight);
+
+    proxyRemoteDnsChk_ = new QCheckBox(loc.t(QStringLiteral("dialog.options.proxy_remote_dns")), this);
+    proxyRemoteDnsChk_->setChecked(proxyCfg.value(QStringLiteral("remote_dns")).toBool(true));
+
+    auto* proxyForm = new QFormLayout();
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_mode")), proxyModeCombo_);
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_host")), proxyHostEdit_);
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_port")), proxyPortSpin_);
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_username")), proxyUserEdit_);
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_password")), proxyPassEdit_);
+    proxyForm->addRow(loc.t(QStringLiteral("dialog.options.proxy_bypass")), proxyBypassEdit_);
+    proxyForm->addRow(QString(), proxyRemoteDnsChk_);
+
+    auto* proxyPane = new QWidget(this);
+    auto* proxyLayout = new QVBoxLayout(proxyPane);
+    proxyLayout->addLayout(proxyForm);
+    proxyLayout->addStretch(1);
+
     // ---- Host Rules tab (read-only view of learned caps) ----
     hostsHint_ = new QLabel(loc.t(QStringLiteral("dialog.options.hosts_hint")), this);
     hostsHint_->setWordWrap(true);
@@ -131,6 +181,7 @@ OptionsDialog::OptionsDialog(const QJsonObject& currentSettings, DaemonClient* c
     tabs_ = new QTabWidget(this);
     tabs_->addTab(generalPane, loc.t(QStringLiteral("dialog.options.tab_general")));
     tabs_->addTab(connPane, loc.t(QStringLiteral("dialog.options.tab_connection")));
+    tabs_->addTab(proxyPane, loc.t(QStringLiteral("dialog.options.tab_proxy")));
     tabs_->addTab(hostsPane, loc.t(QStringLiteral("dialog.options.tab_hosts")));
     tabs_->addTab(catsPane, loc.t(QStringLiteral("dialog.options.tab_categories")));
 
@@ -215,5 +266,18 @@ QJsonObject OptionsDialog::updatedSettings() const {
     out.insert(QStringLiteral("user_agent"), uaEdit_->text().trimmed());
     out.insert(QStringLiteral("min_free_disk_bytes"),
                static_cast<qint64>(minDiskMbSpin_->value()) * 1024 * 1024);
+
+    // Wave 1: proxy settings object mirrored 1:1 by dlm_proto::settings::ProxySettings.
+    QJsonObject proxy;
+    proxy.insert(QStringLiteral("mode"), proxyModeCombo_->currentData().toString());
+    proxy.insert(QStringLiteral("host"), proxyHostEdit_->text().trimmed());
+    proxy.insert(QStringLiteral("port"), proxyPortSpin_->value());
+    const QString proxyUser = proxyUserEdit_->text().trimmed();
+    proxy.insert(QStringLiteral("username"), proxyUser.isEmpty() ? QJsonValue() : QJsonValue(proxyUser));
+    const QString proxyPass = proxyPassEdit_->text();
+    proxy.insert(QStringLiteral("password"), proxyPass.isEmpty() ? QJsonValue() : QJsonValue(proxyPass));
+    proxy.insert(QStringLiteral("bypass_hosts"), proxyBypassEdit_->text().trimmed());
+    proxy.insert(QStringLiteral("remote_dns"), proxyRemoteDnsChk_->isChecked());
+    out.insert(QStringLiteral("proxy"), proxy);
     return out;
 }

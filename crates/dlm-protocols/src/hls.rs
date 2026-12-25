@@ -1,6 +1,7 @@
 //! Bounded RFC 8216 HLS (`.m3u8`) master & media playlist parser.
 
 use crate::error::ProtocolAdapterError;
+use crate::hls_decrypt::{HlsKey, parse_hls_iv};
 use crate::limits::{MAX_MANIFEST_BYTES, MAX_PLAYLIST_SEGMENTS, MAX_URL_LENGTH, MAX_VARIANTS};
 use url::Url;
 
@@ -25,6 +26,10 @@ pub struct HlsSegment {
     pub url: String,
     pub duration_secs: f64,
     pub byte_range: Option<ByteRange>,
+    /// RFC 8216 media sequence number (default big-endian IV source).
+    pub media_sequence: u64,
+    /// AES-128 key reference (`None` = unencrypted, or DRM refused below).
+    pub key: Option<HlsKey>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +37,8 @@ pub struct HlsMediaPlaylist {
     pub target_duration_secs: f64,
     pub is_vod: bool,
     pub encryption_method: Option<String>,
+    /// `#EXT-X-MEDIA-SEQUENCE` of the first segment (RFC 8216 §4.3.3.2).
+    pub media_sequence: u64,
     pub init_map: Option<(String, Option<ByteRange>)>,
     pub segments: Vec<HlsSegment>,
 }
@@ -122,10 +129,13 @@ fn parse_master(body: &str, base_url: &Url) -> Result<HlsPlaylist, ProtocolAdapt
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_media(body: &str, base_url: &Url) -> Result<HlsPlaylist, ProtocolAdapterError> {
     let mut target_duration_secs = 0.0;
     let mut is_vod = false;
     let mut encryption_method: Option<String> = None;
+    let mut media_sequence: u64 = 0;
+    let mut current_key: Option<HlsKey> = None;
     let mut init_map: Option<(String, Option<ByteRange>)> = None;
     let mut segments = Vec::new();
 
@@ -145,13 +155,35 @@ fn parse_media(body: &str, base_url: &Url) -> Result<HlsPlaylist, ProtocolAdapte
             target_duration_secs = val.trim().parse::<f64>().unwrap_or(0.0).max(0.0);
         } else if line == "#EXT-X-ENDLIST" {
             is_vod = true;
+        } else if let Some(val) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            media_sequence = val.trim().parse::<u64>().unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
             let attrs = parse_attr_list(rest);
             if let Some(m) = attr_val(&attrs, "METHOD") {
                 if m.eq_ignore_ascii_case("NONE") {
                     encryption_method = None;
+                    current_key = None;
+                } else if m.eq_ignore_ascii_case("AES-128") {
+                    let Some(uri) = attr_val(&attrs, "URI") else {
+                        return Err(ProtocolAdapterError::MalformedManifest(
+                            "AES-128 EXT-X-KEY missing URI".to_owned(),
+                        ));
+                    };
+                    let key_url = resolve_http_url(base_url, uri)?;
+                    let explicit_iv = match attr_val(&attrs, "IV") {
+                        Some(raw) => Some(parse_hls_iv(raw)?),
+                        None => None,
+                    };
+                    current_key = Some(HlsKey {
+                        key_url,
+                        explicit_iv,
+                    });
+                    encryption_method = Some("AES-128".to_owned());
                 } else {
+                    // SAMPLE-AES and proprietary DRM: refused cleanly before
+                    // any segment download is attempted.
                     encryption_method = Some(m.to_owned());
+                    current_key = None;
                 }
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
@@ -196,6 +228,8 @@ fn parse_media(body: &str, base_url: &Url) -> Result<HlsPlaylist, ProtocolAdapte
                 url,
                 duration_secs: pending_dur.take().unwrap_or(0.0),
                 byte_range,
+                media_sequence: media_sequence.saturating_add(segments.len() as u64),
+                key: current_key.clone(),
             });
         }
     }
@@ -204,6 +238,7 @@ fn parse_media(body: &str, base_url: &Url) -> Result<HlsPlaylist, ProtocolAdapte
         target_duration_secs,
         is_vod,
         encryption_method,
+        media_sequence,
         init_map,
         segments,
     }))
@@ -384,5 +419,48 @@ b.ts
             return;
         };
         assert_eq!(m.encryption_method.as_deref(), Some("AES-128"));
+        assert_eq!(m.segments[0].media_sequence, 0);
+        assert!(m.segments[0].key.is_some());
+    }
+
+    #[test]
+    fn media_sequence_and_explicit_iv_are_parsed() {
+        let Ok(base) = Url::parse("https://cdn.example.com/enc.m3u8") else {
+            return;
+        };
+        let body = "\
+#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:2680\n\
+#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.com/key.bin\",IV=0x10ef8f75b3a9ef281d11d81c8a1f5e60\n\
+#EXTINF:4,\nseg0.ts\n\
+#EXTINF:4,\nseg1.ts\n";
+        let Ok(HlsPlaylist::Media(m)) = parse_hls_playlist(body, &base) else {
+            return;
+        };
+        assert_eq!(m.media_sequence, 2680);
+        assert_eq!(m.segments[0].media_sequence, 2680);
+        assert_eq!(m.segments[1].media_sequence, 2681);
+        let Some(key) = m.segments[0].key.clone() else {
+            return;
+        };
+        assert_eq!(
+            key.explicit_iv,
+            Some([
+                0x10, 0xef, 0x8f, 0x75, 0xb3, 0xa9, 0xef, 0x28, 0x1d, 0x11, 0xd8, 0x1c, 0x8a, 0x1f,
+                0x5e, 0x60
+            ])
+        );
+    }
+
+    #[test]
+    fn sample_aes_is_refused_without_key() {
+        let Ok(base) = Url::parse("https://cdn.example.com/drm.m3u8") else {
+            return;
+        };
+        let body = "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:4,\nseg0.ts\n";
+        let Ok(HlsPlaylist::Media(m)) = parse_hls_playlist(body, &base) else {
+            return;
+        };
+        assert_eq!(m.encryption_method.as_deref(), Some("SAMPLE-AES"));
+        assert!(m.segments[0].key.is_none());
     }
 }

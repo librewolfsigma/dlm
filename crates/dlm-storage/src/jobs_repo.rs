@@ -25,6 +25,7 @@ pub struct NewJobRow {
     pub description: Option<String>,
     pub checksum_algo: Option<ChecksumAlgo>,
     pub expected_checksum: Option<String>,
+    pub mirrors: Vec<String>,
     pub now_unix: i64,
 }
 
@@ -38,6 +39,8 @@ pub struct StoredJob {
     pub referer: Option<String>,
     pub user_agent: Option<String>,
     pub headers: Vec<HeaderEntry>,
+    /// Validated mirror URLs for health-scored failover (Wave 2).
+    pub mirrors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,7 +58,7 @@ const SELECT_JOB_COLS: &str = "
     state, total_bytes, downloaded_bytes, supports_ranges, etag, etag_is_strong,
     last_modified, mime_type, max_connections, speed_limit_bps, referer, user_agent,
     headers_json, checksum_algo, expected_checksum, actual_checksum,
-    error_code, error_detail, created_at, updated_at, completed_at
+    error_code, error_detail, created_at, updated_at, completed_at, mirrors_json
 ";
 
 impl Storage {
@@ -65,6 +68,7 @@ impl Storage {
         } else {
             Some(serde_json::to_string(&row.headers)?)
         };
+        let mirrors_json = serde_json::to_string(&row.mirrors)?;
         let queue_pos: i64 = self.conn().query_row(
             "SELECT COALESCE(MAX(queue_position), 0) + 1 FROM jobs WHERE queue_id IS ?1",
             [row.queue_id.as_ref().map(QueueId::as_str)],
@@ -75,11 +79,12 @@ impl Storage {
             "INSERT INTO jobs (
                 id, url, filename, save_dir, part_path, category_id, queue_id, queue_position,
                 state, max_connections, speed_limit_bps, referer, user_agent, headers_json,
-                tab_url, description, checksum_algo, expected_checksum, created_at, updated_at
+                tab_url, description, checksum_algo, expected_checksum, created_at, updated_at,
+                mirrors_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17, ?18, ?19, ?19
+                ?15, ?16, ?17, ?18, ?19, ?19, ?20
             )",
             params![
                 row.id.to_string(),
@@ -102,6 +107,7 @@ impl Storage {
                 row.checksum_algo.map(ChecksumAlgo::as_db_str),
                 row.expected_checksum,
                 row.now_unix,
+                mirrors_json,
             ],
         )?;
         Ok(())
@@ -315,6 +321,11 @@ fn map_stored_job(r: &Row<'_>) -> rusqlite::Result<StoredJob> {
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
+    let mirrors_json: Option<String> = r.get(29)?;
+    let mirrors: Vec<String> = mirrors_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
     let algo_s: Option<String> = r.get(21)?;
     let err_code_s: Option<String> = r.get(24)?;
     let error_code: Option<ErrorCode> = err_code_s
@@ -358,5 +369,6 @@ fn map_stored_job(r: &Row<'_>) -> rusqlite::Result<StoredJob> {
         referer: r.get(18)?,
         user_agent: r.get(19)?,
         headers,
+        mirrors,
     })
 }

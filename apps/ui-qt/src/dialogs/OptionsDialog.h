@@ -43,6 +43,15 @@ private:
     QLineEdit* uaEdit_ = nullptr;
     QSpinBox* minDiskMbSpin_ = nullptr;
 
+    // Proxy tab (Wave 1: HTTP/HTTPS/SOCKS5(h) settings)
+    QComboBox* proxyModeCombo_ = nullptr;
+    QLineEdit* proxyHostEdit_ = nullptr;
+    QSpinBox* proxyPortSpin_ = nullptr;
+    QLineEdit* proxyUserEdit_ = nullptr;
+    QLineEdit* proxyPassEdit_ = nullptr;
+    QLineEdit* proxyBypassEdit_ = nullptr;
+    QCheckBox* proxyRemoteDnsChk_ = nullptr;
+
     // Host Rules / Categories tabs (read-only views)
     QTableWidget* hostsTable_ = nullptr;
     QListWidget* categoriesList_ = nullptr;
