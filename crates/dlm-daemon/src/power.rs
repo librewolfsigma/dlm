@@ -6,6 +6,7 @@
 //! - macOS:   `caffeinate -dims` child process.
 //! - Linux:   `systemd-inhibit --what=sleep` child process (no-op when absent).
 
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
@@ -115,7 +116,7 @@ fn acquire_impl() -> Option<InhibitGuard> {
         return None;
     }
     tracing::info!("sleep inhibition acquired (Windows thread execution state)");
-    Some(InhibitGuard { child: None })
+    Some(InhibitGuard {})
 }
 
 #[cfg(target_os = "macos")]

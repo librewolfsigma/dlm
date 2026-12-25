@@ -114,7 +114,9 @@ fn current_local_minute() -> Option<u16> {
 
 #[cfg(windows)]
 fn current_local_minute() -> Option<u16> {
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, SYSTEMTIME};
+    // windows-sys 0.61: GetLocalTime stays in SystemInformation; SYSTEMTIME moved to Foundation.
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let mut st = SYSTEMTIME {
         wYear: 0,
         wMonth: 0,
