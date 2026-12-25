@@ -68,13 +68,15 @@ fn free_bytes_impl(path: &Path) -> Option<u64> {
     #[allow(unsafe_code)]
     // SAFETY: `statvfs` returned 0, so `stat` is initialized by the OS.
     let s = unsafe { stat.assume_init() };
-    // statvfs field widths differ per platform (macOS: u32, Linux: u64);
-    // widening casts handle both without truncation (u32 -> u64 is lossless).
-    let avail = s.f_bavail as u64;
+    // Darwin libc: f_bavail is u32 while f_frsize/f_bsize are u64; Linux: all u64.
+    #[cfg(target_os = "macos")]
+    let avail = u64::from(s.f_bavail);
+    #[cfg(not(target_os = "macos"))]
+    let avail = s.f_bavail;
     let frsize = if s.f_frsize > 0 {
-        s.f_frsize as u64
+        s.f_frsize
     } else {
-        s.f_bsize as u64
+        s.f_bsize
     };
     avail.checked_mul(frsize)
 }
