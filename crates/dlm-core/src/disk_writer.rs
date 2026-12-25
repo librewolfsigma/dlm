@@ -255,8 +255,9 @@ fn write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> io::Result<()> 
 fn make_sparse(file: &File) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::FSCTL_SET_SPARSE;
     use windows_sys::Win32::System::IO::DeviceIoControl;
+    // windows-sys 0.61 moved FSCTL_* into Win32::System::Ioctl.
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 
     #[allow(unsafe_code)]
     // SAFETY: `file` owns a valid handle; FSCTL_SET_SPARSE takes no input or
