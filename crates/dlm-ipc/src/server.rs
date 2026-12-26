@@ -134,7 +134,7 @@ fn create_pipe_instance(
         let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
             SDDL_REVISION_1,
-            &mut sd,
+            &raw mut sd,
             std::ptr::null_mut(),
         );
         if ok == 0 || sd.is_null() {
@@ -147,7 +147,7 @@ fn create_pipe_instance(
         };
         let res = opts.create_with_security_attributes_raw(
             pipe_name,
-            &attrs as *const SECURITY_ATTRIBUTES as *mut c_void,
+            &raw const attrs as *mut c_void,
         );
         // The descriptor is copied by the kernel during pipe creation, so the
         // local buffer can be freed regardless of the call outcome.
