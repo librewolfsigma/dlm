@@ -150,6 +150,7 @@ async fn resumes_after_midstream_drop_and_matches_sha256() {
         mirrors: Vec::new(),
         resume: None,
         force_http1: true,
+        initial_probe: None,
     };
 
     let (_tx, rx) = watch::channel(false);
@@ -232,6 +233,7 @@ async fn detects_cloudflare_html_challenge_instead_of_saving_iso() {
         mirrors: Vec::new(),
         resume: None,
         force_http1: true,
+        initial_probe: None,
     };
     let (_tx, rx) = watch::channel(false);
     let cb = Arc::new(CaptureCallbacks {

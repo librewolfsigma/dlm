@@ -126,7 +126,11 @@ async fn run_once(
     expected_sha: &str,
     dir: &std::path::Path,
 ) -> f64 {
-    let cfg = EngineConfig::default(); // force_http1_for_segments = true
+    // force_http1_for_segments = true
+    let cfg = EngineConfig {
+        single_job_mode: true,
+        ..EngineConfig::default()
+    };
     let client = HttpClient::new(&cfg).unwrap_or_else(|e| panic!("client: {e}"));
     let final_path: PathBuf = dir.join(format!("bench_{conns}.bin"));
     let spec = JobSpec {
@@ -143,6 +147,7 @@ async fn run_once(
         mirrors: Vec::new(),
         resume: None,
         force_http1: true,
+        initial_probe: None,
     };
 
     let (_tx, rx) = watch::channel(false);

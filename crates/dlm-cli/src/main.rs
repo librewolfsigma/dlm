@@ -270,7 +270,10 @@ async fn cmd_get(
     mirrors: Vec<String>,
     quiet: bool,
 ) -> Result<(), String> {
-    let cfg = EngineConfig::default();
+    let cfg = EngineConfig {
+        single_job_mode: true,
+        ..EngineConfig::default()
+    };
     let client = HttpClient::new(&cfg).map_err(|e| e.to_string())?;
     let probe = probe_url(
         &client,
@@ -291,11 +294,11 @@ async fn cmd_get(
     let final_path = out.unwrap_or_else(|| PathBuf::from(&probe.suggested_filename));
     let part_path = PathBuf::from(format!("{}.dlmpart", final_path.display()));
     let spec = JobSpec {
-        url: probe.final_url,
+        url: url.clone(),
         referer,
         user_agent,
         headers: Vec::new(),
-        filename_hint: Some(probe.suggested_filename),
+        filename_hint: Some(probe.suggested_filename.clone()),
         final_path: final_path.clone(),
         part_path,
         max_connections: conns.clamp(1, 32),
@@ -309,6 +312,9 @@ async fn cmd_get(
         resume: None,
         // Multi-socket HTTP/1.1 by default; `--http2` opts into multiplexing.
         force_http1: !http2,
+        // The probe above already happened: hand it over so `run_job` never
+        // re-issues the duplicate `0-0` pre-probe request.
+        initial_probe: Some(probe),
     };
 
     let (cancel_tx, cancel_rx) = watch::channel(false);

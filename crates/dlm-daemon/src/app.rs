@@ -25,6 +25,7 @@ use dlm_storage::segments_repo::CheckpointMeta;
 use dlm_storage::{JobFilter, NewJobRow, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{RwLock, mpsc, watch};
@@ -32,7 +33,8 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 const SUBSCRIBER_QUEUE_CAP: usize = 64;
-const PROGRESS_TICK_MS: u64 = 200; // 5 Hz — silky smooth without burning UI/CPU.
+const PROGRESS_TICK_MS: u64 = 200; // 5 Hz — smooth without burning UI/CPU.
+const MAX_MIRRORS: usize = 16;
 
 #[derive(Debug)]
 struct ActiveJob {
@@ -68,8 +70,7 @@ pub struct DaemonApp {
     pub db: AsyncDb,
     pub settings: RwLock<AppSettings>,
     pub engine_config: RwLock<EngineConfig>,
-    /// Hot-swappable client: rebuilt immediately when `settings.proxy` changes
-    /// (Wave 1) so proxy edits apply without restarting the daemon.
+    /// Hot-swappable client: rebuilt only after proxy validation succeeds.
     pub http_client: RwLock<HttpClient>,
     pub host_policy: HostPolicyRegistry,
     pub global_budget: BufferBudget,
@@ -77,8 +78,11 @@ pub struct DaemonApp {
     pub disk_cache: DiskSpaceCache,
     pub sleep_inhibitor: SleepInhibitor,
     active: Mutex<HashMap<JobId, ActiveJob>>,
+    /// Incremented on every `pause_all()` so in-flight `spawn_job_task` / `add_media_job`
+    /// calls started beforehand abort instead of racing past `pause_all()`.
+    pause_epoch: AtomicU64,
     subscribers: Mutex<HashMap<u64, Subscriber>>,
-    next_sub_id: std::sync::atomic::AtomicU64,
+    next_sub_id: AtomicU64,
     bg_tx: mpsc::Sender<BgWork>,
     pub shutdown_tx: watch::Sender<bool>,
 }
@@ -163,8 +167,9 @@ impl DaemonApp {
             disk_cache: DiskSpaceCache::new(Duration::from_secs(5)),
             sleep_inhibitor: SleepInhibitor::spawn(),
             active: Mutex::new(HashMap::new()),
+            pause_epoch: AtomicU64::new(0),
             subscribers: Mutex::new(HashMap::new()),
-            next_sub_id: std::sync::atomic::AtomicU64::new(1),
+            next_sub_id: AtomicU64::new(1),
             bg_tx,
             shutdown_tx,
         });
@@ -173,8 +178,6 @@ impl DaemonApp {
         spawn_progress_broadcaster(Arc::clone(&app));
         spawn_host_cap_persister(Arc::clone(&app));
 
-        // Preload persisted per-host connection caps so a daemon restart does not
-        // forget 429/503 backoff that is still inside its cooldown window.
         if let Ok(rules) = app.db.call(|s| s.list_host_rules()).await {
             for rule in rules {
                 app.host_policy
@@ -186,9 +189,7 @@ impl DaemonApp {
     }
 
     pub fn register_subscriber(&self, tx: mpsc::Sender<ServerMessage>) -> u64 {
-        let id = self
-            .next_sub_id
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut map) = self.subscribers.lock() {
             map.insert(id, Subscriber { tx });
         }
@@ -398,16 +399,16 @@ impl DaemonApp {
             }
             Request::SetGlobalSpeedLimit { bytes_per_sec } => {
                 let clean = bytes_per_sec.filter(|&v| v > 0);
-                self.global_limiter.set_rate(clean);
-                let mut settings = self.settings.write().await;
-                settings.global_speed_limit_bps = clean;
-                let save_copy = settings.clone();
-                drop(settings);
+                let mut save_copy = self.settings.read().await.clone();
+                save_copy.global_speed_limit_bps = clean;
+                let save_db = save_copy.clone();
                 let now = now_unix();
                 self.db
-                    .call(move |s| s.save_settings(&save_copy, now))
+                    .call(move |s| s.save_settings(&save_db, now))
                     .await
                     .map_err(|e| storage_err(&e))?;
+                self.global_limiter.set_rate(clean);
+                *self.settings.write().await = save_copy;
                 Ok(Response::Ok)
             }
             Request::SetJobSpeedLimit {
@@ -415,11 +416,6 @@ impl DaemonApp {
                 bytes_per_sec,
             } => {
                 let clean = bytes_per_sec.filter(|&v| v > 0);
-                if let Ok(map) = self.active.lock()
-                    && let Some(aj) = map.get(&job_id)
-                {
-                    aj.limiter.set_rate(clean);
-                }
                 let now = now_unix();
                 self.db
                     .call(move |s| {
@@ -431,6 +427,11 @@ impl DaemonApp {
                     })
                     .await
                     .map_err(|e| storage_err(&e))?;
+                if let Ok(map) = self.active.lock()
+                    && let Some(aj) = map.get(&job_id)
+                {
+                    aj.limiter.set_rate(clean);
+                }
                 Ok(Response::Ok)
             }
             Request::StartQueue { queue_id } => {
@@ -453,38 +454,44 @@ impl DaemonApp {
             }),
             Request::UpdateSettings { mut settings } => {
                 settings.sanitize();
-                self.global_limiter
-                    .set_rate(settings.global_speed_limit_bps);
-                // Wave 1: rebuild the HTTP client immediately when the proxy
-                // settings changed so edits apply without a daemon restart.
-                // Credentials are never logged — only the build result is.
-                let proxy_changed = self.settings.read().await.proxy != settings.proxy;
-                {
-                    let mut ec = self.engine_config.write().await;
-                    ec.force_http1_for_segments = settings.force_http1_for_segments;
-                    ec.proxy = settings.proxy.clone();
-                }
-                if proxy_changed {
-                    let ec = self.engine_config.read().await.clone();
-                    match HttpClient::new(&ec) {
-                        Ok(client) => {
-                            *self.http_client.write().await = client;
-                        }
-                        Err(e) => {
-                            return Err(ProtocolError::new(
-                                ErrorCode::InvalidRequest,
-                                format!("invalid proxy settings: {e}"),
-                            ));
-                        }
-                    }
-                }
+
+                // Build and validate everything into staging copies FIRST so a bad proxy
+                // or DB error leaves live state completely untouched (atomic commit).
+                let mut next_ec = self.engine_config.read().await.clone();
+                next_ec.force_http1_for_segments = settings.force_http1_for_segments;
+                next_ec.default_user_agent = settings.user_agent.clone();
+                let client_changed = {
+                    let cur = self.settings.read().await;
+                    cur.proxy != settings.proxy || cur.user_agent != settings.user_agent
+                };
+                next_ec.proxy = settings.proxy.clone();
+
+                let new_client = if client_changed {
+                    Some(HttpClient::new(&next_ec).map_err(|e| {
+                        ProtocolError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("invalid proxy or HTTP settings: {e}"),
+                        )
+                    })?)
+                } else {
+                    None
+                };
+
                 let save_copy = settings.clone();
-                *self.settings.write().await = settings;
                 let now = now_unix();
                 self.db
                     .call(move |s| s.save_settings(&save_copy, now))
                     .await
                     .map_err(|e| storage_err(&e))?;
+
+                if let Some(client) = new_client {
+                    *self.http_client.write().await = client;
+                }
+                *self.engine_config.write().await = next_ec;
+                self.global_limiter
+                    .set_rate(settings.global_speed_limit_bps);
+                *self.settings.write().await = settings;
+
                 self.pump_scheduler().await;
                 Ok(Response::Ok)
             }
@@ -713,24 +720,11 @@ impl DaemonApp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(settings.default_save_dir);
         let save_dir = PathBuf::from(&save_dir_str);
-        std::fs::create_dir_all(&save_dir)
+        tokio::fs::create_dir_all(&save_dir)
+            .await
             .map_err(|e| ProtocolError::new(ErrorCode::DiskIo, e.to_string()))?;
 
-        let existing_names: HashSet<String> = self
-            .db
-            .call(|s| {
-                let (rows, _) = s.list_jobs(&JobFilter {
-                    limit: 5000,
-                    ..JobFilter::default()
-                })?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| r.summary.filename.to_ascii_lowercase())
-                    .collect())
-            })
-            .await
-            .map_err(|e| storage_err(&e))?;
-
+        let existing_names = load_reserved_filenames(&self.db, &save_dir_str).await?;
         let (filename, _final_path, part_path) =
             unique_destination(&save_dir, &safe_name, &existing_names);
 
@@ -795,10 +789,9 @@ impl DaemonApp {
         Ok(stored.summary)
     }
 
-    /// Registers a browser-media job (yt-dlp / HLS / DASH) that runs OUTSIDE the
-    /// segmented queue pump: state is stored as `downloading` immediately and an
-    /// `ActiveJob` handle is registered so `PauseJob` / `PauseAll` cancel it cleanly.
-    #[allow(clippy::too_many_lines)]
+    /// Registers a browser-media job (`yt-dlp` / HLS / DASH) that runs outside the
+    /// segmented queue pump, honoring disk reserve, `pause_epoch`, and sleep inhibition.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     async fn add_media_job(
         self: &Arc<Self>,
         url: String,
@@ -810,43 +803,46 @@ impl DaemonApp {
         headers: Vec<HeaderEntry>,
     ) -> Result<JobSummary, ProtocolError> {
         let parsed = HttpClient::validate_url(&url).map_err(|e| e.to_protocol_error())?;
+        let epoch_at_entry = self.pause_epoch.load(Ordering::Acquire);
         let settings = self.settings.read().await.clone();
 
+        let user_supplied_name = filename.as_deref().is_some_and(|s| !s.trim().is_empty());
         let raw_name = filename
-            .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| dlm_core::filename::filename_from_url(&parsed))
             .unwrap_or_else(|| "media".to_owned());
         let safe_name = sanitize_filename(&raw_name);
 
         let save_dir_str = save_dir
-            .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| settings.default_save_dir.clone());
-        let save_dir = PathBuf::from(&save_dir_str);
-        std::fs::create_dir_all(&save_dir)
+        let save_dir_path = PathBuf::from(&save_dir_str);
+        tokio::fs::create_dir_all(&save_dir_path)
+            .await
             .map_err(|e| ProtocolError::new(ErrorCode::DiskIo, e.to_string()))?;
 
-        let existing_names: HashSet<String> = self
-            .db
-            .call(|s| {
-                let (rows, _) = s.list_jobs(&JobFilter {
-                    limit: 5000,
-                    ..JobFilter::default()
-                })?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| r.summary.filename.to_ascii_lowercase())
-                    .collect())
-            })
-            .await
-            .map_err(|e| storage_err(&e))?;
+        if let Some(avail) = self.disk_cache.remaining_bytes(&save_dir_path)
+            && avail < settings.min_free_disk_bytes
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::InsufficientDiskSpace,
+                format!(
+                    "free disk {avail} bytes is below reserve {} bytes",
+                    settings.min_free_disk_bytes
+                ),
+            ));
+        }
 
+        let existing_names = load_reserved_filenames(&self.db, &save_dir_str).await?;
         let (fname, final_path, part_path) =
-            unique_destination(&save_dir, &safe_name, &existing_names);
+            unique_destination(&save_dir_path, &safe_name, &existing_names);
 
         let id = JobId::new();
         let now = now_unix();
+        // Security: always pass the sanitized, collision-free basename to `yt-dlp -o`,
+        // NEVER the raw caller-supplied `filename` (prevents `../../` escape).
+        let fixed_name = user_supplied_name.then(|| fname.clone());
+
         let row = NewJobRow {
             id,
             url: url.clone(),
@@ -855,8 +851,6 @@ impl DaemonApp {
             part_path: part_path.to_string_lossy().into_owned(),
             category_id: None,
             queue_id: None,
-            // Media jobs bypass the segmented queue pump on purpose:
-            // `downloading` is an active state the crash-recovery path can revert.
             state: JobState::Downloading,
             max_connections: 1,
             speed_limit_bps: None,
@@ -883,6 +877,22 @@ impl DaemonApp {
             .map_err(|e| storage_err(&e))?
             .ok_or_else(|| ProtocolError::new(ErrorCode::Internal, "inserted job missing"))?;
 
+        // Check if `pause_all()` or shutdown fired while creating the job row.
+        if *self.shutdown_tx.borrow()
+            || self.pause_epoch.load(Ordering::Acquire) != epoch_at_entry
+        {
+            let _ = self
+                .db
+                .call(move |s| s.update_job_state(id, JobState::Paused, None, None, false, now))
+                .await;
+            let mut summary = stored.summary;
+            summary.state = JobState::Paused;
+            self.broadcast_event(Event::JobAdded {
+                job: summary.clone(),
+            });
+            return Ok(summary);
+        }
+
         self.broadcast_event(Event::JobAdded {
             job: stored.summary.clone(),
         });
@@ -893,59 +903,101 @@ impl DaemonApp {
 
         let app = Arc::clone(self);
         let client = self.http_client.read().await.clone();
-        let out_dir = save_dir.clone();
-        let fixed_name = filename.clone().filter(|s| !s.trim().is_empty());
-        let fmt = format_selector.clone();
         let tick = Arc::clone(&latest_tick);
-        let headers_ref = headers.clone();
-        let referer_ref = referer.clone();
-        let ua_ref = user_agent.clone();
-        let part = part_path.clone();
-        let final_p = final_path.clone();
+        let out_dir = save_dir_path;
+        let part = part_path;
+        let final_p = final_path;
 
-        let join = tokio::spawn(async move {
-            let outcome = run_media_download(
-                &app,
-                &client,
-                &url,
-                &fmt,
-                fixed_name.as_deref(),
-                &out_dir,
-                &part,
-                &final_p,
-                referer_ref.as_deref(),
-                ua_ref.as_deref(),
-                &headers_ref,
-                &mut cancel_rx,
-                &tick,
-            )
-            .await;
-            app.finish_media_job(id, outcome).await;
-        });
-
-        if let Ok(mut map) = self.active.lock() {
-            map.insert(
-                id,
-                ActiveJob {
-                    cancel_tx,
-                    limiter,
-                    latest_tick,
-                    join,
-                },
-            );
+        let aborted = {
+            let Ok(mut map) = self.active.lock() else {
+                return Err(ProtocolError::new(
+                    ErrorCode::Internal,
+                    "active job map mutex poisoned",
+                ));
+            };
+            if *self.shutdown_tx.borrow()
+                || self.pause_epoch.load(Ordering::Acquire) != epoch_at_entry
+            {
+                true
+            } else {
+                let was_empty = map.is_empty();
+                let join = tokio::spawn(async move {
+                    let outcome = run_media_download(
+                        &app,
+                        &client,
+                        &url,
+                        &format_selector,
+                        fixed_name.as_deref(),
+                        &out_dir,
+                        &part,
+                        &final_p,
+                        referer.as_deref(),
+                        user_agent.as_deref(),
+                        &headers,
+                        &mut cancel_rx,
+                        &tick,
+                    )
+                    .await;
+                    app.finish_media_job(id, outcome).await;
+                });
+                map.insert(
+                    id,
+                    ActiveJob {
+                        cancel_tx,
+                        limiter,
+                        latest_tick,
+                        join,
+                    },
+                );
+                // Sleep inhibition strictly serializes with the active map.
+                if was_empty {
+                    self.sleep_inhibitor.acquire();
+                }
+                false
+            }
+        };
+        if aborted {
+            let _ = self
+                .db
+                .call(move |s| s.update_job_state(id, JobState::Paused, None, None, false, now))
+                .await;
+            let mut summary = stored.summary;
+            summary.state = JobState::Paused;
+            self.broadcast_event(Event::JobUpdated {
+                job: summary.clone(),
+            });
+            return Ok(summary);
         }
         Ok(stored.summary)
     }
 
-    /// Persists the final state of a media job when its runner task exits.
     async fn finish_media_job(
         self: &Arc<Self>,
         job_id: JobId,
         outcome: Result<u64, dlm_protocols::ProtocolAdapterError>,
     ) {
-        if let Ok(mut map) = self.active.lock() {
-            map.remove(&job_id);
-        }
+        let last_tick_bytes = match self.active.lock() {
+            Ok(mut map) => {
+                let bytes = map
+                    .remove(&job_id)
+                    .and_then(|aj| {
+                        aj.latest_tick
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|t| t.downloaded_bytes))
+                    })
+                    .unwrap_or(0);
+                // Sleep inhibition serializes with the active map: release while
+                // still holding the lock so a concurrent `acquire()` can never
+                // race past a later `map.is_empty()` re-check and leak inhibition.
+                if map.is_empty() {
+                    self.sleep_inhibitor.release();
+                }
+                bytes
+            }
+            Err(_) => 0,
+        };
+
         let now = now_unix();
         let keep_secrets = self.settings.read().await.keep_secrets_after_completion;
         let stored = self
@@ -957,6 +1009,8 @@ impl DaemonApp {
 
         match outcome {
             Ok(bytes) => {
+                // `yt-dlp` returns 0 when exact output size is unavailable; keep last reported bytes.
+                let recorded_bytes = if bytes > 0 { bytes } else { last_tick_bytes };
                 let final_url = stored
                     .as_ref()
                     .and_then(|row| {
@@ -969,7 +1023,14 @@ impl DaemonApp {
                 let _ = self
                     .db
                     .call(move |s| {
-                        s.mark_job_completed(job_id, &final_url, bytes, None, !keep_secrets, now)
+                        s.mark_job_completed(
+                            job_id,
+                            &final_url,
+                            recorded_bytes,
+                            None,
+                            !keep_secrets,
+                            now,
+                        )
                     })
                     .await;
             }
@@ -1041,14 +1102,23 @@ impl DaemonApp {
 
         self.emit_job_updated(job_id).await;
         self.pump_scheduler().await;
+
+        if self.active.lock().map_or(true, |m| m.is_empty()) {
+            trim_idle_memory();
+        }
     }
 
     async fn pause_job(self: &Arc<Self>, job_id: JobId) -> Result<(), ProtocolError> {
         let cancel_and_join = self.active.lock().ok().and_then(|mut map| {
-            map.remove(&job_id).map(|aj| {
+            let join = map.remove(&job_id).map(|aj| {
                 let _ = aj.cancel_tx.send(true);
                 aj.join
-            })
+            });
+            // Sleep inhibition serializes with the active map.
+            if map.is_empty() {
+                self.sleep_inhibitor.release();
+            }
+            join
         });
         if let Some(join) = cancel_and_join {
             let _ = tokio::time::timeout(Duration::from_secs(5), join).await;
@@ -1065,9 +1135,9 @@ impl DaemonApp {
     }
 
     pub async fn pause_all(self: &Arc<Self>) -> Result<(), ProtocolError> {
-        // P0: flip queued rows to `paused` BEFORE cancelling active handles,
-        // otherwise pump_scheduler() may (re)start queued jobs while we wait
-        // on the join handles below.
+        // Bump epoch FIRST so any in-flight `spawn_job_task` / `add_media_job` sees it and aborts.
+        self.pause_epoch.fetch_add(1, Ordering::Release);
+
         let now = now_unix();
         let _ = self
             .db
@@ -1084,9 +1154,14 @@ impl DaemonApp {
             .active
             .lock()
             .map(|mut m| {
-                m.drain()
+                let handles: Vec<(JobId, watch::Sender<bool>, JoinHandle<()>)> = m
+                    .drain()
                     .map(|(id, aj)| (id, aj.cancel_tx, aj.join))
-                    .collect()
+                    .collect();
+                // The drained map is empty by construction: release under the lock
+                // so inhibition state serializes with the active map.
+                self.sleep_inhibitor.release();
+                handles
             })
             .unwrap_or_default();
 
@@ -1100,16 +1175,8 @@ impl DaemonApp {
         Ok(())
     }
 
-    /// Pauses every job of one queue (queued rows + active handles). Used by
-    /// the scheduler when a queue's scheduled window exits so nothing keeps
-    /// running (or starts) outside the window.
+    /// Pauses every job of one queue concurrently and calls `pump_scheduler()` once afterward.
     pub async fn pause_queue_jobs(self: &Arc<Self>, queue_id: &str) {
-        let qid_owned = queue_id.to_owned();
-        let inflight = self
-            .db
-            .call(move |s| s.inflight_job_ids_for_queue(&qid_owned))
-            .await
-            .unwrap_or_default();
         let now = now_unix();
         let qid_owned2 = queue_id.to_owned();
         let paused_rows = self
@@ -1121,17 +1188,46 @@ impl DaemonApp {
             tracing::debug!(queue = %queue_id, paused_rows, "scheduled window exit paused queued jobs");
         }
 
-        let targets: Vec<JobId> = {
-            let map = self.active.lock().map(|m| {
-                m.keys()
-                    .filter(|id| inflight.iter().any(|s| s == &id.to_string()))
+        let qid_owned = queue_id.to_owned();
+        let inflight: HashSet<String> = self
+            .db
+            .call(move |s| s.inflight_job_ids_for_queue(&qid_owned))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        let handles: Vec<(JobId, watch::Sender<bool>, JoinHandle<()>)> = self
+            .active
+            .lock()
+            .map(|mut map| {
+                let ids: Vec<JobId> = map
+                    .keys()
+                    .filter(|id| inflight.contains(&id.to_string()))
                     .copied()
-                    .collect()
-            });
-            map.unwrap_or_default()
-        };
-        for id in targets {
-            let _ = self.clone().pause_job(id).await;
+                    .collect();
+                let handles: Vec<(JobId, watch::Sender<bool>, JoinHandle<()>)> = ids
+                    .into_iter()
+                    .filter_map(|id| map.remove(&id).map(|aj| (id, aj.cancel_tx, aj.join)))
+                    .collect();
+                // Sleep inhibition serializes with the active map.
+                if map.is_empty() {
+                    self.sleep_inhibitor.release();
+                }
+                handles
+            })
+            .unwrap_or_default();
+
+        for (_, tx, _) in &handles {
+            let _ = tx.send(true);
+        }
+        for (id, _, join) in handles {
+            let _ = tokio::time::timeout(Duration::from_secs(5), join).await;
+            self.emit_job_updated(id).await;
+        }
+
+        if self.active.lock().map_or(true, |m| m.is_empty()) {
+            trim_idle_memory();
         }
         self.pump_scheduler().await;
     }
@@ -1161,7 +1257,16 @@ impl DaemonApp {
         job_id: JobId,
         mode: DeleteMode,
     ) -> Result<(), ProtocolError> {
-        if let Some(aj) = self.active.lock().ok().and_then(|mut m| m.remove(&job_id)) {
+        let removed_active = self.active.lock().ok().and_then(|mut m| {
+            let aj = m.remove(&job_id);
+            // Sleep inhibition serializes with the active map: never linger after
+            // deleting the sole running job.
+            if m.is_empty() {
+                self.sleep_inhibitor.release();
+            }
+            aj
+        });
+        if let Some(aj) = removed_active {
             let _ = aj.cancel_tx.send(true);
             let _ = tokio::time::timeout(Duration::from_secs(5), aj.join).await;
         }
@@ -1182,7 +1287,6 @@ impl DaemonApp {
     }
 
     pub async fn pump_scheduler(self: &Arc<Self>) {
-        // P0: never (re)start queued jobs once shutdown has been requested.
         if *self.shutdown_tx.borrow() {
             return;
         }
@@ -1192,6 +1296,7 @@ impl DaemonApp {
             return;
         }
         let slots = max_active - current_active;
+        let epoch = self.pause_epoch.load(Ordering::Acquire);
 
         let queued = self
             .db
@@ -1210,30 +1315,34 @@ impl DaemonApp {
         };
 
         for stored in jobs {
-            self.spawn_job(stored);
+            self.spawn_job(stored, epoch);
         }
     }
 
-    fn spawn_job(self: &Arc<Self>, stored: dlm_storage::StoredJob) {
-        // Runs as its own detached task on purpose: if `pump_scheduler()`
-        // awaited an `async fn spawn_job` future, the async recursion
-        // pump -> spawn_job -> (job task) -> finish_job -> pump would form an
-        // opaque-type cycle that makes the job task future `!Send` and the
-        // `tokio::spawn` below impossible to satisfy.
+    fn spawn_job(self: &Arc<Self>, stored: dlm_storage::StoredJob, expected_epoch: u64) {
+        // Detached task prevents an opaque-future async recursion cycle:
+        // pump -> spawn_job -> (job task) -> finish_job -> pump.
         let app = Arc::clone(self);
         tokio::spawn(async move {
-            Self::spawn_job_task(&app, stored).await;
+            Self::spawn_job_task(&app, stored, expected_epoch).await;
         });
     }
 
-    async fn spawn_job_task(self: &Arc<Self>, stored: dlm_storage::StoredJob) {
+    async fn spawn_job_task(
+        self: &Arc<Self>,
+        stored: dlm_storage::StoredJob,
+        expected_epoch: u64,
+    ) {
         let job_id = stored.summary.id;
-        let already = self.active.lock().map_or(true, |m| m.contains_key(&job_id));
-        if already {
+        if *self.shutdown_tx.borrow()
+            || self.pause_epoch.load(Ordering::Acquire) != expected_epoch
+        {
+            return;
+        }
+        if self.active.lock().map_or(true, |m| m.contains_key(&job_id)) {
             return;
         }
 
-        // Guard against starting when disk space is below configured reserve.
         let save_dir = PathBuf::from(&stored.summary.save_dir);
         let min_free = self.settings.read().await.min_free_disk_bytes;
         if let Some(avail) = self.disk_cache.remaining_bytes(&save_dir)
@@ -1264,8 +1373,10 @@ impl DaemonApp {
             .await
             .unwrap_or_default();
 
-        let engine_http1 = self.engine_config.read().await.force_http1_for_segments;
-        let spec = job_spec_from_stored(&stored, segs, engine_http1);
+        // Re-check epoch and active map right before committing into `self.active`.
+        let config = self.engine_config.read().await.clone();
+        let client = self.http_client.read().await.clone();
+        let spec = job_spec_from_stored(&stored, segs, config.force_http1_for_segments);
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let job_limiter = SpeedLimiter::new(spec.speed_limit_bps);
@@ -1276,25 +1387,30 @@ impl DaemonApp {
             bg_tx: self.bg_tx.clone(),
         });
 
-        let app = Arc::clone(self);
-        let config = self.engine_config.read().await.clone();
-        let client = self.http_client.read().await.clone();
-        let policy = self.host_policy.clone();
-        let g_budget = self.global_budget.clone();
-        let g_limiter = Arc::clone(&self.global_limiter);
-        let j_limiter = Arc::clone(&job_limiter);
-
-        let join = tokio::spawn(async move {
-            let outcome = run_job(
-                config, client, policy, g_budget, g_limiter, j_limiter, spec, cancel_rx, callbacks,
-            )
-            .await;
-
-            app.finish_job(job_id, outcome).await;
-        });
-
-        if let Ok(mut map) = self.active.lock() {
-            let was_empty = map.is_empty();
+        {
+            let Ok(mut map) = self.active.lock() else {
+                return;
+            };
+            if *self.shutdown_tx.borrow()
+                || self.pause_epoch.load(Ordering::Acquire) != expected_epoch
+                || map.contains_key(&job_id)
+            {
+                return;
+            }
+            let empty = map.is_empty();
+            let app = Arc::clone(self);
+            let policy = self.host_policy.clone();
+            let g_budget = self.global_budget.clone();
+            let g_limiter = Arc::clone(&self.global_limiter);
+            let j_limiter = Arc::clone(&job_limiter);
+            let join = tokio::spawn(async move {
+                let outcome = run_job(
+                    config, client, policy, g_budget, g_limiter, j_limiter, spec, cancel_rx,
+                    callbacks,
+                )
+                .await;
+                app.finish_job(job_id, outcome).await;
+            });
             map.insert(
                 job_id,
                 ActiveJob {
@@ -1304,9 +1420,10 @@ impl DaemonApp {
                     join,
                 },
             );
-            drop(map);
-            // Keep the machine awake while at least one download is running.
-            if was_empty {
+            // Sleep inhibition strictly serializes with the active map: acquire
+            // while still holding the lock so a concurrently finishing job can
+            // never call `release()` before this `acquire()`.
+            if empty {
                 self.sleep_inhibitor.acquire();
             }
         }
@@ -1315,6 +1432,12 @@ impl DaemonApp {
     async fn finish_job(self: &Arc<Self>, job_id: JobId, outcome: JobOutcome) {
         if let Ok(mut map) = self.active.lock() {
             map.remove(&job_id);
+            // Sleep inhibition serializes with the active map: releasing while
+            // holding the lock prevents a concurrent `acquire()` from racing past
+            // a later `map.is_empty()` re-check.
+            if map.is_empty() {
+                self.sleep_inhibitor.release();
+            }
         }
         let now = now_unix();
         let keep_secrets = self.settings.read().await.keep_secrets_after_completion;
@@ -1325,14 +1448,11 @@ impl DaemonApp {
         self.emit_job_updated(job_id).await;
         self.pump_scheduler().await;
 
-        let active_left = self.active.lock().map_or(0, |m| m.len());
-        if active_left == 0 {
+        if self.active.lock().map_or(true, |m| m.is_empty()) {
             trim_idle_memory();
-            self.sleep_inhibitor.release();
         }
     }
 
-    /// Persists a finished job's final state (DB rows + final checkpoint).
     async fn persist_job_outcome(
         &self,
         job_id: JobId,
@@ -1347,6 +1467,8 @@ impl DaemonApp {
                 actual_checksum,
                 segments,
             } => {
+                let supports_ranges =
+                    !segments.is_empty() && segments.iter().all(|s| s.end_byte.is_some());
                 let _ = self
                     .db
                     .call(move |s| {
@@ -1355,7 +1477,7 @@ impl DaemonApp {
                             &CheckpointMeta {
                                 final_url: &final_url,
                                 total_bytes: Some(total_bytes),
-                                supports_ranges: true,
+                                supports_ranges,
                                 etag: None,
                                 etag_is_strong: false,
                                 last_modified: None,
@@ -1486,8 +1608,7 @@ async fn run_media_download(
     use dlm_protocols::ProtocolAdapterError;
 
     if dlm_protocols::find_tool("yt-dlp").is_some() {
-        // Wave 1: forward the configured proxy to yt-dlp without ever logging
-        // credentials (the endpoint URL contains no embedded auth).
+        // Endpoint URL contains no embedded credentials (never leaked via argv/`ps`).
         let proxy_url = app
             .engine_config
             .read()
@@ -1522,31 +1643,29 @@ async fn run_media_download(
             }
         })
         .await?;
-        // yt-dlp writes its own file(s); byte count is not exposed portably.
         return Ok(0);
     }
 
-    // yt-dlp missing: fall back to direct manifest segment streaming.
     let url_path = url.split(['?', '#']).next().unwrap_or(url);
-    let is_hls = std::path::Path::new(url_path)
+    let is_hls = Path::new(url_path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"));
-    let is_dash = std::path::Path::new(url_path)
+    let is_dash = Path::new(url_path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mpd"));
     if !is_hls && !is_dash {
         return Err(ProtocolAdapterError::ToolNotFound("yt-dlp".to_owned()));
     }
 
+    let read_timeout = app.engine_config.read().await.read_stall_timeout;
     let base = Url::parse(url).map_err(|e| ProtocolAdapterError::UnsafeUrl(e.to_string()))?;
     let base_headers = client.build_headers(referer, user_agent, headers);
-    let manifest = fetch_capped_text(client, &base, &base_headers).await?;
+    let manifest = fetch_capped_text(client, &base, &base_headers, read_timeout, cancel).await?;
 
     let media = if is_hls {
         match dlm_protocols::parse_hls_playlist(&manifest, &base)? {
             dlm_protocols::HlsPlaylist::Media(m) => m,
             dlm_protocols::HlsPlaylist::Master { variants, .. } => {
-                // Follow ONE level of master -> media indirection only.
                 let best = variants.first().ok_or_else(|| {
                     ProtocolAdapterError::MalformedManifest(
                         "master playlist has no variants".to_owned(),
@@ -1554,7 +1673,8 @@ async fn run_media_download(
                 })?;
                 let vurl = Url::parse(&best.url)
                     .map_err(|e| ProtocolAdapterError::UnsafeUrl(e.to_string()))?;
-                let body = fetch_capped_text(client, &vurl, &base_headers).await?;
+                let body =
+                    fetch_capped_text(client, &vurl, &base_headers, read_timeout, cancel).await?;
                 match dlm_protocols::parse_hls_playlist(&body, &vurl)? {
                     dlm_protocols::HlsPlaylist::Media(m) => m,
                     dlm_protocols::HlsPlaylist::Master { .. } => {
@@ -1584,13 +1704,17 @@ async fn run_media_download(
         }
     };
 
-    // AES-128 segments carry their key reference and are decrypted inline by
-    // the parallel fetcher; any other method (SAMPLE-AES, DRM) is refused.
     if let Some(method) = &media.encryption_method
         && method != "AES-128"
     {
         return Err(ProtocolAdapterError::UnsupportedEncryption(method.clone()));
     }
+
+    let concurrency = {
+        let settings = app.settings.read().await;
+        usize::from(settings.default_connections_per_job.clamp(1, 16))
+    };
+    let active_conns = u8::try_from(concurrency).unwrap_or(1);
 
     let plan = dlm_protocols::SegmentDownloadPlan {
         init_segment: media.init_map,
@@ -1607,16 +1731,12 @@ async fn run_media_download(
             total_bytes: None,
             speed_bps: p.speed_bps,
             eta_seconds: None,
-            active_connections: 1,
+            active_connections: active_conns,
             segments: Vec::new(),
         };
         if let Ok(mut guard) = tick_ref.lock() {
             *guard = Some(t);
         }
-    };
-    let concurrency = {
-        let settings = app.settings.read().await;
-        usize::from(settings.default_connections_per_job.clamp(1, 16))
     };
     dlm_protocols::download_segments_parallel(
         client,
@@ -1632,22 +1752,28 @@ async fn run_media_download(
     .await
 }
 
-/// Fetches a manifest body with a hard byte cap so a hostile server can never OOM the daemon.
+/// Fetches a manifest body with a hard byte cap, read-stall timeout, and cancel support.
 async fn fetch_capped_text(
     client: &HttpClient,
     url: &Url,
     headers: &reqwest::header::HeaderMap,
+    read_timeout: Duration,
+    cancel: &mut watch::Receiver<bool>,
 ) -> Result<String, dlm_protocols::ProtocolAdapterError> {
     use dlm_protocols::ProtocolAdapterError;
 
-    let redirected = client
-        .send_following_redirects(
-            reqwest::Method::GET,
-            url.clone(),
-            headers,
-            &reqwest::header::HeaderMap::new(),
-        )
-        .await?;
+    let redirected = tokio::select! {
+        res = tokio::time::timeout(
+            read_timeout,
+            client.send_following_redirects(
+                reqwest::Method::GET,
+                url.clone(),
+                headers,
+                &reqwest::header::HeaderMap::new(),
+            ),
+        ) => res.map_err(|_| ProtocolAdapterError::Core(dlm_core::CoreError::Timeout))??,
+        _ = cancel.changed() => return Err(ProtocolAdapterError::Cancelled),
+    };
     let mut resp = redirected.response;
     let status = resp.status();
     if matches!(status.as_u16(), 401 | 403 | 407) {
@@ -1665,11 +1791,17 @@ async fn fetch_capped_text(
     }
 
     let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| dlm_core::http_client::map_reqwest_err(&e))?
-    {
+    loop {
+        let next = tokio::select! {
+            res = tokio::time::timeout(read_timeout, resp.chunk()) => {
+                res.map_err(|_| ProtocolAdapterError::Core(dlm_core::CoreError::Timeout))?
+                    .map_err(|e| dlm_core::http_client::map_reqwest_err(&e))?
+            }
+            _ = cancel.changed() => return Err(ProtocolAdapterError::Cancelled),
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         if out.len().saturating_add(chunk.len()) > dlm_protocols::limits::MAX_MANIFEST_BYTES {
             return Err(ProtocolAdapterError::ManifestTooLarge(
                 dlm_protocols::limits::MAX_MANIFEST_BYTES,
@@ -1680,13 +1812,53 @@ async fn fetch_capped_text(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+async fn load_reserved_filenames(
+    db: &AsyncDb,
+    save_dir: &str,
+) -> Result<HashSet<String>, ProtocolError> {
+    let dir_owned = save_dir.to_owned();
+    db.call(move |s| {
+        let mut stmt = s
+            .conn()
+            .prepare("SELECT LOWER(filename) FROM jobs WHERE LOWER(save_dir) = LOWER(?1)")?;
+        let names = stmt
+            .query_map([dir_owned], |r| r.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(names)
+    })
+    .await
+    .map_err(|e| storage_err(&e))
+}
+
 fn spawn_bg_writer(app: Arc<DaemonApp>, mut rx: mpsc::Receiver<BgWork>) {
     tokio::spawn(async move {
         while let Some(work) = rx.recv().await {
             let now = now_unix();
             match work {
                 BgWork::Checkpoint { job_id, payload } => {
-                    let _ = persist_checkpoint(&app.db, job_id, payload, now).await;
+                    // Only commit periodic checkpoints while the row is still in an active phase;
+                    // `persist_job_outcome` already writes the authoritative final checkpoint.
+                    let is_active = app
+                        .db
+                        .call(move |s| {
+                            let st: Option<String> = s
+                                .conn()
+                                .query_row(
+                                    "SELECT state FROM jobs WHERE id = ?1",
+                                    [job_id.to_string()],
+                                    |r| r.get(0),
+                                )
+                                .ok();
+                            Ok(matches!(
+                                st.as_deref(),
+                                Some("probing" | "downloading" | "verifying")
+                            ))
+                        })
+                        .await
+                        .unwrap_or(false);
+                    if is_active {
+                        let _ = persist_checkpoint(&app.db, job_id, payload, now).await;
+                    }
                 }
                 BgWork::StateChange {
                     job_id,
@@ -1695,6 +1867,8 @@ fn spawn_bg_writer(app: Arc<DaemonApp>, mut rx: mpsc::Receiver<BgWork>) {
                     total_bytes,
                     mime_type,
                 } => {
+                    // Only advance active-phase rows so delayed `on_state(Downloading)`
+                    // never resurrects a paused, failed, completed, or auth-blocked job.
                     let _ = app
                         .db
                         .call(move |s| {
@@ -1704,7 +1878,8 @@ fn spawn_bg_writer(app: Arc<DaemonApp>, mut rx: mpsc::Receiver<BgWork>) {
                                      total_bytes = COALESCE(?3, total_bytes),
                                      mime_type = COALESCE(?4, mime_type),
                                      updated_at = ?5
-                                 WHERE id = ?6",
+                                 WHERE id = ?6
+                                   AND state IN ('queued','probing','downloading','verifying')",
                                 (
                                     state.as_db_str().to_owned(),
                                     final_url,
@@ -1723,26 +1898,39 @@ fn spawn_bg_writer(app: Arc<DaemonApp>, mut rx: mpsc::Receiver<BgWork>) {
     });
 }
 
-/// Periodically persists per-host connection caps learned from 429/503
-/// back-off so a daemon restart re-seeds them (`seed_host_cap`) instead of
-/// hammering a rate-limited server at full concurrency again.
 fn spawn_host_cap_persister(app: Arc<DaemonApp>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut shutdown = app.shutdown_tx.subscribe();
+        let mut seen: HashMap<String, u8> = HashMap::new();
 
         loop {
             tokio::select! {
                 _ = tick.tick() => {
-                    for (host, cap) in app.host_policy.snapshot_active_caps() {
+                    let active = app.host_policy.snapshot_active_caps();
+                    let active_hosts: HashSet<String> =
+                        active.iter().map(|(h, _)| h.clone()).collect();
+                    seen.retain(|h, _| active_hosts.contains(h));
+
+                    let now = now_unix();
+                    for (host, cap) in active {
+                        if seen.get(&host) == Some(&cap) {
+                            continue;
+                        }
+                        let host_key = host.clone();
                         let host_for_err = host.clone();
                         let res = app
                             .db
-                            .call(move |s| s.upsert_host_cap(&host, cap, None))
+                            .call(move |s| s.upsert_host_cap(&host, cap, Some(now)))
                             .await;
-                        if let Err(e) = res {
-                            tracing::debug!("host cap persist failed for {host_for_err}: {e}");
+                        match res {
+                            Ok(()) => {
+                                seen.insert(host_key, cap);
+                            }
+                            Err(e) => {
+                                tracing::debug!("host cap persist failed for {host_for_err}: {e}");
+                            }
                         }
                     }
                 }
@@ -1778,16 +1966,16 @@ fn spawn_progress_broadcaster(app: Arc<DaemonApp>) {
                                 && let Some(t) = g.as_ref()
                             {
                                 total_speed = total_speed.saturating_add(t.speed_bps);
-                                    jobs.push(JobProgress {
-                                        id,
-                                        state: t.state,
-                                        downloaded_bytes: t.downloaded_bytes,
-                                        total_bytes: t.total_bytes,
-                                        speed_bps: t.speed_bps,
-                                        eta_seconds: t.eta_seconds,
-                                        active_connections: t.active_connections,
-                                        segments: t.segments.clone(),
-                                    });
+                                jobs.push(JobProgress {
+                                    id,
+                                    state: t.state,
+                                    downloaded_bytes: t.downloaded_bytes,
+                                    total_bytes: t.total_bytes,
+                                    speed_bps: t.speed_bps,
+                                    eta_seconds: t.eta_seconds,
+                                    active_connections: t.active_connections,
+                                    segments: t.segments.clone(),
+                                });
                             }
                         }
                     }
@@ -1852,11 +2040,13 @@ fn rusqlite_params_limit(
     now: i64,
     job_id: JobId,
 ) -> (Option<i64>, i64, String) {
-    (limit.map(|v| v as i64), now, job_id.to_string())
+    (
+        limit.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+        now,
+        job_id.to_string(),
+    )
 }
 
-/// Rebuilds the run spec for a stored job, attaching the checkpoint segments
-/// as a `ResumeState` when the server supports ranges and bytes were flushed.
 fn job_spec_from_stored(
     stored: &dlm_storage::StoredJob,
     segs: Vec<dlm_proto::SegmentSnapshot>,
@@ -1900,6 +2090,7 @@ fn job_spec_from_stored(
         mirrors: stored.mirrors.clone(),
         resume,
         force_http1,
+        initial_probe: None,
     }
 }
 
@@ -1911,10 +2102,16 @@ fn remove_regular_file(path: &Path) {
     }
 }
 
-/// Validates up to 16 user-supplied mirror URLs (http/https only).
 fn validate_mirrors(mirrors: Vec<String>) -> Result<Vec<String>, ProtocolError> {
-    let mut validated = Vec::with_capacity(mirrors.len().min(16));
-    for m in mirrors.into_iter().take(16) {
+    if mirrors.len() > MAX_MIRRORS {
+        tracing::warn!(
+            provided = mirrors.len(),
+            max = MAX_MIRRORS,
+            "ignoring excess mirror URLs beyond cap"
+        );
+    }
+    let mut validated = Vec::with_capacity(mirrors.len().min(MAX_MIRRORS));
+    for m in mirrors.into_iter().take(MAX_MIRRORS) {
         HttpClient::validate_url(&m).map_err(|e| e.to_protocol_error())?;
         validated.push(m);
     }
@@ -1928,7 +2125,7 @@ fn storage_err(e: &StorageError) -> ProtocolError {
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 pub const fn sub_queue_cap() -> usize {

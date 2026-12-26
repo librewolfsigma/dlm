@@ -136,6 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cfg = EngineConfig {
             max_retries_per_segment: 64,
             min_split_bytes: 256 * 1024,
+            single_job_mode: true,
             ..EngineConfig::default()
         };
         let client = HttpClient::new(&cfg)?;
@@ -155,6 +156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             force_http1: true,
             mirrors: Vec::new(),
             resume: None,
+            initial_probe: None,
         };
         let (_tx, rx) = watch::channel(false);
         let t0 = Instant::now();
