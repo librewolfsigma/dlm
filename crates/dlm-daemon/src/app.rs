@@ -1757,6 +1757,9 @@ async fn fetch_capped_text(
 ) -> Result<String, dlm_protocols::ProtocolAdapterError> {
     use dlm_protocols::ProtocolAdapterError;
 
+    // E0716: the inline `&HeaderMap::new()` temporary would be freed before the
+    // select-polled future is done using it; bind it so it outlives the select!.
+    let empty_extra_headers = reqwest::header::HeaderMap::new();
     let redirected = tokio::select! {
         res = tokio::time::timeout(
             read_timeout,
@@ -1764,7 +1767,7 @@ async fn fetch_capped_text(
                 reqwest::Method::GET,
                 url.clone(),
                 headers,
-                &reqwest::header::HeaderMap::new(),
+                &empty_extra_headers,
             ),
         ) => res.map_err(|_| ProtocolAdapterError::Core(dlm_core::CoreError::Timeout))??,
         _ = cancel.changed() => return Err(ProtocolAdapterError::Cancelled),
