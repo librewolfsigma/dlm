@@ -145,10 +145,8 @@ fn create_pipe_instance(
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
-        let res = opts.create_with_security_attributes_raw(
-            pipe_name,
-            &raw const attrs as *mut c_void,
-        );
+        let res =
+            opts.create_with_security_attributes_raw(pipe_name, &raw const attrs as *mut c_void);
         // The descriptor is copied by the kernel during pipe creation, so the
         // local buffer can be freed regardless of the call outcome.
         let _ = LocalFree(sd as HLOCAL);
