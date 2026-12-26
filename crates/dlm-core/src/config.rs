@@ -119,12 +119,14 @@ mod tests {
     fn rejects_per_job_budget_above_global_budget() {
         let mut config = EngineConfig::default();
         config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes + 1;
-        let error = config.validate_budget_ordering().unwrap_err();
-        assert!(matches!(error, CoreError::InvalidConfig(_)));
-        let message = error.to_string();
-        assert!(message.contains("per-job buffer budget"));
-        assert!(message.contains("exceeds global buffer budget"));
-        assert!(message.contains("invalid configuration"));
+        assert!(config.validate_budget_ordering().is_err());
+        if let Err(error) = config.validate_budget_ordering() {
+            assert!(matches!(error, CoreError::InvalidConfig(_)));
+            let message = error.to_string();
+            assert!(message.contains("per-job buffer budget"));
+            assert!(message.contains("exceeds global buffer budget"));
+            assert!(message.contains("invalid configuration"));
+        }
 
         // Boundary: equal budgets keep the clamp bounds ordered in both modes.
         config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes;
