@@ -400,7 +400,7 @@ async fn open_segment_response(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn open_via_mirrors(
     ctx: &mut WorkerContext,
     wa: &WorkAssignment,

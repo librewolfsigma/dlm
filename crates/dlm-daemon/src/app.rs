@@ -970,6 +970,7 @@ impl DaemonApp {
         Ok(stored.summary)
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn finish_media_job(
         self: &Arc<Self>,
         job_id: JobId,
@@ -1102,7 +1103,7 @@ impl DaemonApp {
         self.emit_job_updated(job_id).await;
         self.pump_scheduler().await;
 
-        if self.active.lock().map_or(true, |m| m.is_empty()) {
+        if self.active.lock().is_ok_and(|m| m.is_empty()) {
             trim_idle_memory();
         }
     }
@@ -1225,7 +1226,7 @@ impl DaemonApp {
             self.emit_job_updated(id).await;
         }
 
-        if self.active.lock().map_or(true, |m| m.is_empty()) {
+        if self.active.lock().is_ok_and(|m| m.is_empty()) {
             trim_idle_memory();
         }
         self.pump_scheduler().await;
@@ -1442,7 +1443,7 @@ impl DaemonApp {
         self.emit_job_updated(job_id).await;
         self.pump_scheduler().await;
 
-        if self.active.lock().map_or(true, |m| m.is_empty()) {
+        if self.active.lock().is_ok_and(|m| m.is_empty()) {
             trim_idle_memory();
         }
     }
