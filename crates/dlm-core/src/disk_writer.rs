@@ -334,7 +334,7 @@ fn atomic_replace(part_path: &Path, final_path: &Path) -> io::Result<()> {
             }
             if matches!(
                 err.raw_os_error(),
-                Some(ERROR_ACCESS_DENIED) | Some(ERROR_SHARING_VIOLATION)
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
             ) && attempt < 4
             {
                 std::thread::sleep(std::time::Duration::from_millis(
@@ -362,14 +362,15 @@ pub fn write_zone_identifier(
     host_url: Option<&str>,
     referrer_url: Option<&str>,
 ) {
-    use std::io::Write;
+    use std::fmt::Write as _;
+    use std::io::Write as _;
     let sanitize = |s: &str| s.replace(['\r', '\n', '\0'], "");
     let mut content = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
     if let Some(r) = referrer_url.map(sanitize).filter(|s| !s.is_empty()) {
-        content.push_str(&format!("ReferrerUrl={r}\r\n"));
+        let _ = write!(content, "ReferrerUrl={r}\r\n");
     }
     if let Some(h) = host_url.map(sanitize).filter(|s| !s.is_empty()) {
-        content.push_str(&format!("HostUrl={h}\r\n"));
+        let _ = write!(content, "HostUrl={h}\r\n");
     }
     let ads_path = format!("{}:Zone.Identifier:$DATA", final_path.display());
     if let Ok(mut f) = std::fs::OpenOptions::new()
