@@ -109,6 +109,16 @@ pub async fn run_job(
     mut cancel: watch::Receiver<bool>,
     callbacks: Arc<dyn JobCallbacks>,
 ) -> JobOutcome {
+    // Reject invalid budget ordering before any side effects: B4's
+    // `usize::clamp(per_job, max_job_cap)` panics when the per-job cap exceeds
+    // the global cap (single-job mode caps a job at the global budget).
+    if let Err(error) = config.validate_budget_ordering() {
+        return JobOutcome::Failed {
+            error,
+            checkpoint: None,
+        };
+    }
+
     // Capture initial cancel state before probing so a pre-cancelled job never
     // creates or truncates `.dlmpart`, while preserving an existing resumable
     // snapshot so `commit_checkpoint` never wipes saved segments.

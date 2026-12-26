@@ -29,6 +29,8 @@ pub enum CoreError {
     DiskIo(#[from] std::io::Error),
     #[error("checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: String, actual: String },
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
     #[error("cancelled by user")]
     Cancelled,
     #[error("internal engine error: {0}")]
@@ -50,6 +52,7 @@ impl CoreError {
             Self::InsufficientDiskSpace { .. } => ErrorCode::InsufficientDiskSpace,
             Self::DiskIo(_) => ErrorCode::DiskIo,
             Self::ChecksumMismatch { .. } => ErrorCode::ChecksumMismatch,
+            Self::InvalidConfig(_) => ErrorCode::InvalidRequest,
             Self::Cancelled | Self::Internal(_) => ErrorCode::Internal,
         }
     }

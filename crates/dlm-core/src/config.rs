@@ -1,5 +1,6 @@
 //! Engine and per-job runtime configuration.
 
+use crate::error::CoreError;
 use crate::probe::ProbeOutcome;
 use dlm_proto::{ChecksumAlgo, HeaderEntry, SegmentSnapshot};
 use std::path::PathBuf;
@@ -54,6 +55,25 @@ impl Default for EngineConfig {
     }
 }
 
+impl EngineConfig {
+    /// B4 safety invariant: the per-job buffer cap may never exceed the global
+    /// buffer cap. `task.rs` feeds both into `usize::clamp(min, max)`, which
+    /// panics when `min > max` (single-job mode caps a job at the global
+    /// budget), so invalid ordering surfaces here as a clear configuration
+    /// error instead of a runtime panic.
+    pub fn validate_budget_ordering(&self) -> Result<(), CoreError> {
+        let per_job = self.per_job_buffer_budget_bytes;
+        let global = self.global_buffer_budget_bytes;
+        if per_job > global {
+            Err(CoreError::InvalidConfig(format!(
+                "per-job buffer budget ({per_job}) exceeds global buffer budget ({global})"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ResumeState {
     pub final_url: String,
@@ -85,4 +105,32 @@ pub struct JobSpec {
     pub mirrors: Vec<String>,
     /// Optional probe already performed by caller (eliminates duplicate `0-0` RTT).
     pub initial_probe: Option<ProbeOutcome>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (PR #2 review): B4's `usize::clamp(per_job, max_job_cap)`
+    /// panics when the min bound exceeds the max bound. A per-job budget
+    /// above the global budget must surface as a clear configuration error,
+    /// not a runtime panic.
+    #[test]
+    fn rejects_per_job_budget_above_global_budget() {
+        let mut config = EngineConfig::default();
+        config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes + 1;
+        let error = config.validate_budget_ordering().unwrap_err();
+        assert!(matches!(error, CoreError::InvalidConfig(_)));
+        let message = error.to_string();
+        assert!(message.contains("per-job buffer budget"));
+        assert!(message.contains("exceeds global buffer budget"));
+        assert!(message.contains("invalid configuration"));
+
+        // Boundary: equal budgets keep the clamp bounds ordered in both modes.
+        config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes;
+        for single_job_mode in [false, true] {
+            config.single_job_mode = single_job_mode;
+            assert!(config.validate_budget_ordering().is_ok());
+        }
+    }
 }
