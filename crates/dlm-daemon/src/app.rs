@@ -878,8 +878,7 @@ impl DaemonApp {
             .ok_or_else(|| ProtocolError::new(ErrorCode::Internal, "inserted job missing"))?;
 
         // Check if `pause_all()` or shutdown fired while creating the job row.
-        if *self.shutdown_tx.borrow()
-            || self.pause_epoch.load(Ordering::Acquire) != epoch_at_entry
+        if *self.shutdown_tx.borrow() || self.pause_epoch.load(Ordering::Acquire) != epoch_at_entry
         {
             let _ = self
                 .db
@@ -1328,14 +1327,9 @@ impl DaemonApp {
         });
     }
 
-    async fn spawn_job_task(
-        self: &Arc<Self>,
-        stored: dlm_storage::StoredJob,
-        expected_epoch: u64,
-    ) {
+    async fn spawn_job_task(self: &Arc<Self>, stored: dlm_storage::StoredJob, expected_epoch: u64) {
         let job_id = stored.summary.id;
-        if *self.shutdown_tx.borrow()
-            || self.pause_epoch.load(Ordering::Acquire) != expected_epoch
+        if *self.shutdown_tx.borrow() || self.pause_epoch.load(Ordering::Acquire) != expected_epoch
         {
             return;
         }

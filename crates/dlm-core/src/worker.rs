@@ -77,7 +77,10 @@ impl std::fmt::Debug for WorkerContext {
             .field("supports_ranges", &self.supports_ranges)
             .field("force_http1", &self.force_http1)
             .field("max_connections", &self.max_connections)
-            .field("effective_job_budget_bytes", &self.effective_job_budget_bytes)
+            .field(
+                "effective_job_budget_bytes",
+                &self.effective_job_budget_bytes,
+            )
             .field("expected_total", &self.expected_total)
             .finish_non_exhaustive()
     }
@@ -201,8 +204,8 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
         };
 
         let mut is_race = wa.kind == AcquireKind::Race;
-        let result = run_assignment(worker_id, &mut ctx, &wa, &mut is_race, &mut active_cap_hint)
-            .await;
+        let result =
+            run_assignment(worker_id, &mut ctx, &wa, &mut is_race, &mut active_cap_hint).await;
 
         {
             let mut planner = ctx
@@ -328,15 +331,8 @@ async fn stream_segment(
     is_race: bool,
     avoid_mirror: Option<usize>,
 ) -> Result<(), StreamErr> {
-    let Some(opened) = open_segment_response(
-        ctx,
-        wa,
-        start_offset,
-        initial_end,
-        is_race,
-        avoid_mirror,
-    )
-    .await?
+    let Some(opened) =
+        open_segment_response(ctx, wa, start_offset, initial_end, is_race, avoid_mirror).await?
     else {
         return Ok(());
     };
@@ -380,9 +376,7 @@ async fn open_segment_response(
     }
 
     let mut extra = base_extra;
-    if use_range
-        && let Some(ir) = &ctx.if_range_value
-    {
+    if use_range && let Some(ir) = &ctx.if_range_value {
         extra.insert(IF_RANGE, ir.clone());
     }
     let resp = request_one(
@@ -512,9 +506,7 @@ async fn open_via_mirrors(
                 };
                 if !failover || !has_other {
                     // Preserve a retryable primary error over a fatal secondary-mirror error.
-                    if !is_primary
-                        && let Some(p_err) = primary_retryable_err
-                    {
+                    if !is_primary && let Some(p_err) = primary_retryable_err {
                         return Err(p_err);
                     }
                     return Err(se);
@@ -559,8 +551,9 @@ fn build_range_headers(
             }
             None => format!("bytes={start_offset}-"),
         };
-        let hv = HeaderValue::from_str(&range_val)
-            .map_err(|e| StreamErr::plain(CoreError::Internal(e.to_string()), start_offset, None))?;
+        let hv = HeaderValue::from_str(&range_val).map_err(|e| {
+            StreamErr::plain(CoreError::Internal(e.to_string()), start_offset, None)
+        })?;
         extra.insert(RANGE, hv);
     }
     Ok(Some(extra))
@@ -745,22 +738,23 @@ async fn pump_segment_body(
         };
 
         let Some(bytes) = chunk_opt else {
-            if !st.acc.is_empty()
-                && matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop)
+            if !st.acc.is_empty() && matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop)
             {
                 return Ok(());
             }
             // Guard against servers returning 206 with an empty body (would spin forever).
-            if !st.received_any
-                && ctx.supports_ranges
-                && end_now.is_some_and(|e| start_offset < e)
+            if !st.received_any && ctx.supports_ranges && end_now.is_some_and(|e| start_offset < e)
             {
                 let msg = if opened.is_primary_origin {
                     "premature EOF: server returned 0 bytes for non-empty range"
                 } else {
                     "mirror returned empty range body"
                 };
-                return Err(body_err(CoreError::Network(msg.to_owned()), &st, st.mirror_idx));
+                return Err(body_err(
+                    CoreError::Network(msg.to_owned()),
+                    &st,
+                    st.mirror_idx,
+                ));
             }
             return Ok(());
         };

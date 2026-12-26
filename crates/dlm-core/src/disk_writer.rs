@@ -289,7 +289,9 @@ fn flusher_loop(sync_file: &File, sync_rx: &std_mpsc::Receiver<FlushReq>) -> io:
     // Final crash-safety barrier before `finish()` returns.
     sync_file.sync_data()?;
     if let Some(msg) = persistent_err {
-        return Err(io::Error::other(format!("periodic sync_data failed: {msg}")));
+        return Err(io::Error::other(format!(
+            "periodic sync_data failed: {msg}"
+        )));
     }
     Ok(())
 }
@@ -469,10 +471,7 @@ pub fn write_zone_identifier(
     use std::io::Write as _;
 
     let mut content = String::from("[ZoneTransfer]\r\nZoneId=3\r\n");
-    if let Some(r) = referrer_url
-        .map(sanitize_ads_url)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(r) = referrer_url.map(sanitize_ads_url).filter(|s| !s.is_empty()) {
         let _ = write!(content, "ReferrerUrl={r}\r\n");
     }
     if let Some(h) = host_url.map(sanitize_ads_url).filter(|s| !s.is_empty()) {
