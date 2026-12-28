@@ -3,6 +3,7 @@
 //! finalization -> optional checksum verification.
 
 use crate::alloc_budget::BufferBudget;
+use crate::buffer_pool::BufferPool;
 use crate::checksum::verify_file_checksum;
 use crate::config::{EngineConfig, JobSpec};
 use crate::disk_writer::{FlushReplyRx, finalize_file, spawn_disk_writer, write_zone_identifier};
@@ -283,6 +284,8 @@ pub async fn run_job(
         .saturating_mul(2 * 1024 * 1024)
         .clamp(config.per_job_buffer_budget_bytes, max_job_cap);
     let job_budget = BufferBudget::new(effective_job_budget_bytes);
+    let max_idle_slots = usize::from(effective_conns).clamp(4, 16);
+    let buffer_pool = BufferPool::new(config.worker_chunk_cap_bytes, max_idle_slots);
     let metrics = Arc::new(JobMetrics::default());
 
     // Seed from current external state and fan in fatal worker errors so siblings stop immediately.
@@ -311,6 +314,7 @@ pub async fn run_job(
             global_budget: global_budget.clone(),
             job_budget: job_budget.clone(),
             effective_job_budget_bytes,
+            buffer_pool: Arc::clone(&buffer_pool),
             global_limiter: Arc::clone(&global_limiter),
             job_limiter: Arc::clone(&job_limiter),
             host_policy: host_policy.clone(),
@@ -426,12 +430,29 @@ pub async fn run_job(
     let final_flushed = match writer.finish().await {
         Ok(f) => f,
         Err(e) => {
+            buffer_pool.close();
             return JobOutcome::Failed {
                 error: e,
                 checkpoint: make_checkpoint(&planner).ok(),
             };
         }
     };
+    buffer_pool.close();
+    let (pool_hits, pool_misses) = buffer_pool.stats();
+    tracing::debug!(
+        pool_hits,
+        pool_misses,
+        races = metrics
+            .race_launches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        takeovers = metrics
+            .race_takeovers
+            .load(std::sync::atomic::Ordering::Relaxed),
+        race_discarded_bytes = metrics
+            .race_discarded_bytes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "job buffer & race metrics"
+    );
     if let Ok(mut g) = planner.lock() {
         g.apply_flushed(&final_flushed);
     } else {

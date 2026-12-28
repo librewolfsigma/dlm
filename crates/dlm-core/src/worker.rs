@@ -9,6 +9,7 @@
 
 use crate::alloc_budget::BufferBudget;
 use crate::auth_detect::check_needs_browser_auth;
+use crate::buffer_pool::{BufferPool, PooledBuf};
 use crate::config::EngineConfig;
 use crate::disk_writer::WriterMsg;
 use crate::error::CoreError;
@@ -20,7 +21,6 @@ use crate::mirrors::MirrorPool;
 use crate::probe::parse_content_range;
 use crate::retry::{backoff_delay, parse_retry_after};
 use crate::segmenter::{AcquireKind, SegmentPlanner, WorkAssignment, WriteDisposition};
-use bytes::BytesMut;
 use reqwest::header::{CONTENT_RANGE, HeaderMap, HeaderValue, IF_RANGE, RANGE};
 use reqwest::{Method, StatusCode};
 use std::sync::{Arc, Mutex};
@@ -54,6 +54,8 @@ pub struct WorkerContext {
     pub job_budget: BufferBudget,
     /// Scaled per-job in-flight budget (B4); feeds adaptive coalescing targets.
     pub effective_job_budget_bytes: usize,
+    /// Bounded per-job slab pool for flush batches; exact-fit reuse (Patch 1).
+    pub buffer_pool: Arc<BufferPool>,
     pub global_limiter: Arc<SpeedLimiter>,
     pub job_limiter: Arc<SpeedLimiter>,
     pub host_policy: HostPolicyRegistry,
@@ -81,6 +83,7 @@ impl std::fmt::Debug for WorkerContext {
                 "effective_job_budget_bytes",
                 &self.effective_job_budget_bytes,
             )
+            .field("pool_slot_bytes", &self.buffer_pool.slot_bytes())
             .field("expected_total", &self.expected_total)
             .finish_non_exhaustive()
     }
@@ -169,7 +172,7 @@ struct BodyState {
     took_over: bool,
     received_any: bool,
     target: usize,
-    acc: BytesMut,
+    acc: PooledBuf,
     mirror_idx: Option<usize>,
 }
 
@@ -202,6 +205,9 @@ pub async fn run_worker(worker_id: u8, mut ctx: WorkerContext) -> Result<(), Cor
         let Some(wa) = work else {
             return Ok(());
         };
+        if wa.kind == AcquireKind::Race {
+            ctx.metrics.add_race();
+        }
 
         let mut is_race = wa.kind == AcquireKind::Race;
         let result =
@@ -686,6 +692,7 @@ fn validate_segment_response(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn pump_segment_body(
     ctx: &mut WorkerContext,
     wa: &WorkAssignment,
@@ -701,7 +708,7 @@ async fn pump_segment_body(
         took_over: false,
         received_any: false,
         target: init_target,
-        acc: BytesMut::with_capacity(init_target.max(MIN_BATCH_BYTES)),
+        acc: PooledBuf::empty(),
         mirror_idx: opened.mirror_idx,
     };
 
@@ -737,7 +744,7 @@ async fn pump_segment_body(
             }
         };
 
-        let Some(bytes) = chunk_opt else {
+        let Some(mut bytes) = chunk_opt else {
             if !st.acc.is_empty() && matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop)
             {
                 return Ok(());
@@ -763,14 +770,54 @@ async fn pump_segment_body(
             continue;
         }
         st.received_any = true;
-        st.acc.extend_from_slice(&bytes);
-        st.target = compute_batch_target(ctx, st.is_racing);
 
-        let hit_end = end_now.is_some_and(|e| st.cur.saturating_add(st.acc.len() as u64) >= e);
-        if (st.acc.len() >= st.target || hit_end)
-            && matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop)
-        {
-            return Ok(());
+        while !bytes.is_empty() {
+            let target = compute_batch_target(ctx, st.is_racing);
+            st.target = target;
+
+            // Racing path: bypass accumulator so takeover fires on the first network chunk.
+            if target <= 1 {
+                let take = bytes.len().min(ctx.config.worker_chunk_cap_bytes);
+                let piece = bytes.split_to(take);
+                let buf = PooledBuf::unpooled(piece.to_vec());
+                if matches!(submit_buf(ctx, wa, &mut st, buf).await?, FlushStatus::Stop) {
+                    return Ok(());
+                }
+                continue;
+            }
+
+            if st.acc.is_empty() {
+                st.acc = if target == ctx.buffer_pool.slot_bytes() {
+                    ctx.buffer_pool.take()
+                } else {
+                    PooledBuf::empty_with_capacity(target)
+                };
+            }
+
+            let room = target.saturating_sub(st.acc.len());
+            if room == 0 {
+                if matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop) {
+                    return Ok(());
+                }
+                continue;
+            }
+
+            let take = bytes.len().min(room);
+            let copied = st.acc.extend_within_capacity(&bytes[..take]);
+            if copied == 0 {
+                if matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop) {
+                    return Ok(());
+                }
+                continue;
+            }
+            let _ = bytes.split_to(copied);
+
+            let hit_end = end_now.is_some_and(|e| st.cur.saturating_add(st.acc.len() as u64) >= e);
+            if (st.acc.len() >= target || hit_end)
+                && matches!(flush_acc(ctx, wa, &mut st).await?, FlushStatus::Stop)
+            {
+                return Ok(());
+            }
         }
     }
 }
@@ -780,80 +827,93 @@ async fn flush_acc(
     wa: &WorkAssignment,
     st: &mut BodyState,
 ) -> Result<FlushStatus, StreamErr> {
-    let cap = st.target.max(MIN_BATCH_BYTES);
-    let mut batch = std::mem::replace(&mut st.acc, BytesMut::with_capacity(cap)).freeze();
+    let data = std::mem::take(&mut st.acc);
+    if data.is_empty() {
+        return Ok(FlushStatus::Continue);
+    }
+    submit_buf(ctx, wa, st, data).await
+}
 
-    while !batch.is_empty() {
-        let take = batch.len().min(ctx.config.worker_chunk_cap_bytes);
-        let piece = batch.split_to(take);
-        let disposition = ctx
-            .planner
-            .lock()
-            .map_err(|_| {
-                body_err(
-                    CoreError::Internal("planner mutex poisoned".to_owned()),
+async fn submit_buf(
+    ctx: &mut WorkerContext,
+    wa: &WorkAssignment,
+    st: &mut BodyState,
+    mut data: PooledBuf,
+) -> Result<FlushStatus, StreamErr> {
+    let piece_len = data.len();
+    let disposition = ctx
+        .planner
+        .lock()
+        .map_err(|_| {
+            body_err(
+                CoreError::Internal("planner mutex poisoned".to_owned()),
+                st,
+                None,
+            )
+        })?
+        .claim_write_at(wa.seg_index, wa.worker_uid, st.cur, piece_len);
+
+    match disposition {
+        WriteDisposition::Write {
+            offset,
+            skip_front,
+            accepted_len,
+            reached_end,
+        } => {
+            if st.is_racing {
+                st.is_racing = false;
+                st.took_over = true;
+                ctx.metrics.add_race_takeover();
+            }
+            if skip_front > 0 {
+                ctx.metrics.add_race_discarded(skip_front as u64);
+            }
+            data.slice_in_place(skip_front, accepted_len);
+            let len = data.len();
+
+            ctx.global_limiter.acquire(len, &mut ctx.cancel).await;
+            ctx.job_limiter.acquire(len, &mut ctx.cancel).await;
+            let Some(lease) =
+                BufferBudget::acquire_pair(&ctx.global_budget, &ctx.job_budget, len).await
+            else {
+                return Err(body_err(CoreError::Cancelled, st, None));
+            };
+
+            let msg = WriterMsg::Write {
+                seg_index: wa.seg_index,
+                seg_start: wa.start_byte,
+                offset,
+                data,
+                _lease: lease,
+            };
+            if ctx.writer_tx.send(msg).await.is_err() {
+                return Err(body_err(
+                    CoreError::Internal("disk writer exited unexpectedly".to_owned()),
                     st,
                     None,
-                )
-            })?
-            .claim_write_at(wa.seg_index, wa.worker_uid, st.cur, piece.len());
-
-        match disposition {
-            WriteDisposition::Write {
-                offset,
-                skip_front,
-                accepted_len,
-                reached_end,
-            } => {
-                if st.is_racing {
-                    st.is_racing = false;
-                    st.took_over = true;
-                }
-                let data = piece.slice(skip_front..skip_front + accepted_len);
-                let len = data.len();
-
-                ctx.global_limiter.acquire(len, &mut ctx.cancel).await;
-                ctx.job_limiter.acquire(len, &mut ctx.cancel).await;
-                let Some(lease) =
-                    BufferBudget::acquire_pair(&ctx.global_budget, &ctx.job_budget, len).await
-                else {
-                    return Err(body_err(CoreError::Cancelled, st, None));
-                };
-
-                let msg = WriterMsg::Write {
-                    seg_index: wa.seg_index,
-                    seg_start: wa.start_byte,
-                    offset,
-                    data,
-                    _lease: lease,
-                };
-                if ctx.writer_tx.send(msg).await.is_err() {
-                    return Err(body_err(
-                        CoreError::Internal("disk writer exited unexpectedly".to_owned()),
-                        st,
-                        None,
-                    ));
-                }
-
-                ctx.metrics.add_bytes(len as u64);
-                ctx.worker_speed.record(len as u64);
-                if let Some(m_idx) = st.mirror_idx
-                    && let Some(pool) = &ctx.mirrors
-                    && ctx.worker_speed.ewma_bps > 0.0
-                {
-                    pool.record_speed(m_idx, ctx.worker_speed.ewma_bps);
-                }
-                st.cur = offset.saturating_add(len as u64);
-                if reached_end {
-                    return Ok(FlushStatus::Stop);
-                }
+                ));
             }
-            WriteDisposition::Discard { new_cursor } => {
-                st.cur = new_cursor;
+
+            ctx.metrics.add_bytes(len as u64);
+            ctx.worker_speed.record(len as u64);
+            if let Some(m_idx) = st.mirror_idx
+                && let Some(pool) = &ctx.mirrors
+                && ctx.worker_speed.ewma_bps > 0.0
+            {
+                pool.record_speed(m_idx, ctx.worker_speed.ewma_bps);
             }
-            WriteDisposition::Preempted | WriteDisposition::Done => {
+            st.cur = offset.saturating_add(len as u64);
+            if reached_end {
                 return Ok(FlushStatus::Stop);
             }
+        }
+        WriteDisposition::Discard { new_cursor } => {
+            ctx.metrics
+                .add_race_discarded(new_cursor.saturating_sub(st.cur));
+            st.cur = new_cursor;
+        }
+        WriteDisposition::Preempted | WriteDisposition::Done => {
+            return Ok(FlushStatus::Stop);
         }
     }
     Ok(FlushStatus::Continue)
