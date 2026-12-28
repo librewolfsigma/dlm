@@ -48,6 +48,12 @@ impl JobCallbacks for NoopCb {
 #[tokio::main]
 #[allow(clippy::too_many_lines)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Opt-in observability for the per-job pool/race metrics logged by
+    // `dlm-core` (e.g. RUST_LOG=dlm_core=debug). No-op when RUST_LOG is unset.
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
     let scenarios = [
         Scenario {
             name: "1g_fast",
