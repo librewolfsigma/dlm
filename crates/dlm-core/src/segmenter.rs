@@ -138,11 +138,15 @@ impl Segment {
         if rem < RACE_MIN_REMAINING {
             return false;
         }
-        // Always race a segment that stopped receiving bytes for >= 1.5 s
-        // (once active), regardless of whether an EWMA sample exists yet:
-        // a stalled owner must never block the tail (see
-        // `racer_takes_over_and_evicts_stalled_owner`).
-        if now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD {
+        // Race a measured segment that stopped receiving bytes for >= 1.5 s
+        // mid-transfer: a stalled owner must never block the tail (see
+        // `racer_takes_over_and_evicts_stalled_owner`). Unmeasured segments
+        // must not take this branch: `last_progress_at` starts at
+        // acquisition, so a zero-sample owner would be raced at 1.5 s and
+        // the 2.5 s startup grace below would never actually apply.
+        if self.ewma_bps > 0.0
+            && now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD
+        {
             return true;
         }
         // Only race a moving segment when genuinely lagging peers (< 40% of ref speed).
@@ -633,6 +637,9 @@ mod tests {
             && let Some(stalled) = Instant::now().checked_sub(Duration::from_secs(3))
         {
             seg.last_progress_at = stalled;
+            // Measured (in-transfer) donor: the stall branch requires an
+            // EWMA, so without this the takeover below would never be offered.
+            seg.ewma_bps = 1_000_000.0;
         }
         let Some(racer) = p.acquire_work(true, 5_000_000.0) else {
             return;
@@ -653,6 +660,37 @@ mod tests {
             16_384,
         );
         assert!(matches!(evicted, WriteDisposition::Preempted));
+    }
+
+    #[test]
+    fn unmeasured_segment_waits_for_startup_grace() {
+        let total = 600 * 1024;
+        let mut p = SegmentPlanner::new_fresh(Some(total), 1, 512 * 1024, 4096);
+        let Some(primary) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        // Unmeasured owner 1 s into its startup grace: zero bytes, zero EWMA
+        // samples, no progress — this is ramp-up, not a stall, so it must
+        // NOT be raced yet (the 1.5 s stall branch is gated on a measured
+        // EWMA and cannot preempt the grace).
+        if let Some(seg) = p.segments.get_mut(&primary.seg_index)
+            && let Some(early) = Instant::now().checked_sub(Duration::from_secs(1))
+        {
+            seg.last_progress_at = early;
+            seg.acquired_at = early;
+        }
+        assert!(p.acquire_work(true, 5_000_000.0).is_none());
+        // Once the 2.5 s no-sample grace itself expires, the tail is raced.
+        if let Some(seg) = p.segments.get_mut(&primary.seg_index)
+            && let Some(late) = Instant::now().checked_sub(Duration::from_secs(3))
+        {
+            seg.last_progress_at = late;
+            seg.acquired_at = late;
+        }
+        let Some(racer) = p.acquire_work(true, 5_000_000.0) else {
+            return;
+        };
+        assert_eq!(racer.kind, AcquireKind::Race);
     }
 
     #[test]
