@@ -17,3 +17,4 @@ dlm-proto.workspace = true
 mimalloc.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tracing-subscriber.workspace = true
