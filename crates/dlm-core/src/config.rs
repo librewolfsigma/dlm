@@ -1,5 +1,7 @@
 //! Engine and per-job runtime configuration.
 
+use crate::error::CoreError;
+use crate::probe::ProbeOutcome;
 use dlm_proto::{ChecksumAlgo, HeaderEntry, SegmentSnapshot};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,6 +27,9 @@ pub struct EngineConfig {
     pub force_http1_for_segments: bool,
     /// Configurable HTTP/HTTPS/SOCKS5(h) proxy applied to both clients (Wave 1).
     pub proxy: dlm_proto::settings::ProxySettings,
+    /// When `true` (standalone CLI/bench), one job may scale up to the full global budget.
+    /// When `false` (daemon), per-job scaling is capped at half the global budget for fairness.
+    pub single_job_mode: bool,
 }
 
 impl Default for EngineConfig {
@@ -36,7 +41,7 @@ impl Default for EngineConfig {
             max_retries_per_segment: 8,
             min_split_bytes: 512 * 1024,
             segment_align_bytes: 4096,
-            worker_chunk_cap_bytes: 256 * 1024,
+            worker_chunk_cap_bytes: 512 * 1024, // was 256 * 1024 (B2)
             writer_channel_capacity: 64,
             checkpoint_interval: Duration::from_secs(2),
             progress_interval: Duration::from_millis(200),
@@ -45,6 +50,26 @@ impl Default for EngineConfig {
             default_user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
             force_http1_for_segments: true,
             proxy: dlm_proto::settings::ProxySettings::default(),
+            single_job_mode: false,
+        }
+    }
+}
+
+impl EngineConfig {
+    /// B4 safety invariant: the per-job buffer cap may never exceed the global
+    /// buffer cap. `task.rs` feeds both into `usize::clamp(min, max)`, which
+    /// panics when `min > max` (single-job mode caps a job at the global
+    /// budget), so invalid ordering surfaces here as a clear configuration
+    /// error instead of a runtime panic.
+    pub fn validate_budget_ordering(&self) -> Result<(), CoreError> {
+        let per_job = self.per_job_buffer_budget_bytes;
+        let global = self.global_buffer_budget_bytes;
+        if per_job > global {
+            Err(CoreError::InvalidConfig(format!(
+                "per-job buffer budget ({per_job}) exceeds global buffer budget ({global})"
+            )))
+        } else {
+            Ok(())
         }
     }
 }
@@ -78,4 +103,36 @@ pub struct JobSpec {
     pub force_http1: bool,
     /// Alternative mirror URLs for health-scored failover (Wave 2).
     pub mirrors: Vec<String>,
+    /// Optional probe already performed by caller (eliminates duplicate `0-0` RTT).
+    pub initial_probe: Option<ProbeOutcome>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (PR #2 review): B4's `usize::clamp(per_job, max_job_cap)`
+    /// panics when the min bound exceeds the max bound. A per-job budget
+    /// above the global budget must surface as a clear configuration error,
+    /// not a runtime panic.
+    #[test]
+    fn rejects_per_job_budget_above_global_budget() {
+        let mut config = EngineConfig::default();
+        config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes + 1;
+        assert!(config.validate_budget_ordering().is_err());
+        if let Err(error) = config.validate_budget_ordering() {
+            assert!(matches!(error, CoreError::InvalidConfig(_)));
+            let message = error.to_string();
+            assert!(message.contains("per-job buffer budget"));
+            assert!(message.contains("exceeds global buffer budget"));
+            assert!(message.contains("invalid configuration"));
+        }
+
+        // Boundary: equal budgets keep the clamp bounds ordered in both modes.
+        config.per_job_buffer_budget_bytes = config.global_buffer_budget_bytes;
+        for single_job_mode in [false, true] {
+            config.single_job_mode = single_job_mode;
+            assert!(config.validate_budget_ordering().is_ok());
+        }
+    }
 }
