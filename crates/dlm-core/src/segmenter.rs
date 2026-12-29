@@ -144,8 +144,7 @@ impl Segment {
         // must not take this branch: `last_progress_at` starts at
         // acquisition, so a zero-sample owner would be raced at 1.5 s and
         // the 2.5 s startup grace below would never actually apply.
-        if self.ewma_bps > 0.0
-            && now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD
+        if self.ewma_bps > 0.0 && now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD
         {
             return true;
         }
