@@ -8,9 +8,12 @@ use dlm_proto::SegmentSnapshot;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-const RACE_MIN_REMAINING: u64 = 64 * 1024;
+const RACE_MIN_REMAINING: u64 = 256 * 1024;
 const RACE_STALL_THRESHOLD: Duration = Duration::from_millis(1500);
+const RACE_NO_SAMPLE_GRACE: Duration = Duration::from_millis(2500);
 const RACE_ETA_THRESHOLD_SECS: f64 = 2.0;
+const RACE_PEER_RATIO: f64 = 0.40;
+const MAX_ACTIVE_RACES_PER_JOB: usize = 2;
 const RACE_BEHIND_ABORT_BYTES: u64 = 256 * 1024;
 const MIN_SPEED_FLOOR_BPS: f64 = 64.0 * 1024.0;
 
@@ -125,7 +128,7 @@ impl Segment {
         rem as f64 / speed
     }
 
-    fn is_race_worthy(&self, now: Instant) -> bool {
+    fn is_race_worthy(&self, now: Instant, ref_speed_bps: f64) -> bool {
         if self.owner_uid.is_none() || self.racer_uid.is_some() {
             return false;
         }
@@ -135,13 +138,27 @@ impl Segment {
         if rem < RACE_MIN_REMAINING {
             return false;
         }
-        if now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD {
+        // Race a measured segment that stopped receiving bytes for >= 1.5 s
+        // mid-transfer: a stalled owner must never block the tail (see
+        // `racer_takes_over_and_evicts_stalled_owner`). Unmeasured segments
+        // must not take this branch: `last_progress_at` starts at
+        // acquisition, so a zero-sample owner would be raced at 1.5 s and
+        // the 2.5 s startup grace below would never actually apply.
+        if self.ewma_bps > 0.0 && now.duration_since(self.last_progress_at) >= RACE_STALL_THRESHOLD
+        {
             return true;
         }
-        if self.ewma_bps > 0.0 && self.projected_eta_secs() >= RACE_ETA_THRESHOLD_SECS {
+        // Only race a moving segment when genuinely lagging peers (< 40% of ref speed).
+        // Prevents false race storms at -c32 when every healthy worker shares the pipe.
+        if self.ewma_bps > 0.0
+            && ref_speed_bps > 0.0
+            && self.ewma_bps < ref_speed_bps * RACE_PEER_RATIO
+            && self.projected_eta_secs() >= RACE_ETA_THRESHOLD_SECS
+        {
             return true;
         }
-        self.ewma_bps <= 0.0 && now.duration_since(self.acquired_at) >= RACE_STALL_THRESHOLD
+        // Give newly acquired segments 2.5 s to avoid startup ramp-up race storms.
+        self.ewma_bps <= 0.0 && now.duration_since(self.acquired_at) >= RACE_NO_SAMPLE_GRACE
     }
 }
 
@@ -321,11 +338,16 @@ impl SegmentPlanner {
             return Some(wa);
         }
 
-        // 3. Slow-tail racing/hedging (at most 1 racer per segment).
+        // 3. Slow-tail racing/hedging: max 1 racer per segment, max 2 concurrent per job,
+        //    peer-relative speed gate (eliminates false race storms at -c32).
+        if self.active_race_count() >= MAX_ACTIVE_RACES_PER_JOB {
+            return None;
+        }
+        let ref_speed = self.median_active_speed_bps().max(thief_speed_bps);
         let race_idx = self
             .segments
             .values()
-            .filter(|s| s.is_race_worthy(now))
+            .filter(|s| s.is_race_worthy(now, ref_speed))
             .max_by(|a, b| a.projected_eta_secs().total_cmp(&b.projected_eta_secs()))
             .map(|s| s.index)?;
 
@@ -552,6 +574,32 @@ impl SegmentPlanner {
             .sum();
         u8::try_from(n).unwrap_or(u8::MAX)
     }
+
+    fn active_race_count(&self) -> usize {
+        self.segments
+            .values()
+            .filter(|s| s.racer_uid.is_some())
+            .count()
+    }
+
+    fn median_active_speed_bps(&self) -> f64 {
+        let mut speeds: Vec<f64> = self
+            .segments
+            .values()
+            .filter(|s| s.owner_uid.is_some() && s.ewma_bps > 0.0)
+            .map(|s| s.ewma_bps)
+            .collect();
+        if speeds.is_empty() {
+            return 0.0;
+        }
+        speeds.sort_by(f64::total_cmp);
+        let mid = speeds.len() / 2;
+        if speeds.len().is_multiple_of(2) {
+            f64::midpoint(speeds[mid - 1], speeds[mid])
+        } else {
+            speeds[mid]
+        }
+    }
 }
 
 #[cfg(test)]
@@ -588,6 +636,9 @@ mod tests {
             && let Some(stalled) = Instant::now().checked_sub(Duration::from_secs(3))
         {
             seg.last_progress_at = stalled;
+            // Measured (in-transfer) donor: the stall branch requires an
+            // EWMA, so without this the takeover below would never be offered.
+            seg.ewma_bps = 1_000_000.0;
         }
         let Some(racer) = p.acquire_work(true, 5_000_000.0) else {
             return;
@@ -608,6 +659,37 @@ mod tests {
             16_384,
         );
         assert!(matches!(evicted, WriteDisposition::Preempted));
+    }
+
+    #[test]
+    fn unmeasured_segment_waits_for_startup_grace() {
+        let total = 600 * 1024;
+        let mut p = SegmentPlanner::new_fresh(Some(total), 1, 512 * 1024, 4096);
+        let Some(primary) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        // Unmeasured owner 1 s into its startup grace: zero bytes, zero EWMA
+        // samples, no progress — this is ramp-up, not a stall, so it must
+        // NOT be raced yet (the 1.5 s stall branch is gated on a measured
+        // EWMA and cannot preempt the grace).
+        if let Some(seg) = p.segments.get_mut(&primary.seg_index)
+            && let Some(early) = Instant::now().checked_sub(Duration::from_secs(1))
+        {
+            seg.last_progress_at = early;
+            seg.acquired_at = early;
+        }
+        assert!(p.acquire_work(true, 5_000_000.0).is_none());
+        // Once the 2.5 s no-sample grace itself expires, the tail is raced.
+        if let Some(seg) = p.segments.get_mut(&primary.seg_index)
+            && let Some(late) = Instant::now().checked_sub(Duration::from_secs(3))
+        {
+            seg.last_progress_at = late;
+            seg.acquired_at = late;
+        }
+        let Some(racer) = p.acquire_work(true, 5_000_000.0) else {
+            return;
+        };
+        assert_eq!(racer.kind, AcquireKind::Race);
     }
 
     #[test]
@@ -738,6 +820,26 @@ mod tests {
         assert_eq!(primary.kind, AcquireKind::Primary);
         // Racing cannot produce a split smaller than min_split_bytes.
         assert!(p.acquire_work(true, 8_000_000.0).is_none());
+    }
+
+    #[test]
+    fn healthy_peers_do_not_trigger_false_race() {
+        let total = 32 * 1024 * 1024;
+        let mut p = SegmentPlanner::new_fresh(Some(total), 2, 16 * 1024 * 1024, 4096);
+        let Some(a) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        let Some(b) = p.acquire_work(false, 0.0) else {
+            return;
+        };
+        if let Some(sa) = p.segments.get_mut(&a.seg_index) {
+            sa.ewma_bps = 5_000_000.0;
+        }
+        if let Some(sb) = p.segments.get_mut(&b.seg_index) {
+            sb.ewma_bps = 5_200_000.0;
+        }
+        // ETA > 2.0 s, but peer is healthy (5.0 MB/s vs 5.2 MB/s ref): must NOT race.
+        assert!(p.acquire_work(true, 5_200_000.0).is_none());
     }
 
     #[test]

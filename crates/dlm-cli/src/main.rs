@@ -143,6 +143,12 @@ impl JobCallbacks for CliCallbacks {
 
 #[tokio::main]
 async fn main() {
+    // Opt-in observability for the per-job pool/race metrics logged by
+    // `dlm-core` (e.g. RUST_LOG=dlm_core=debug). No-op when RUST_LOG is unset.
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
     let cli = Cli::parse();
     if let Err(msg) = run(cli).await {
         let mut err = io::stderr().lock();

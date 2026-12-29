@@ -14,8 +14,8 @@
 //!   atomic `MoveFileExW` with retry, and credential-stripped `Zone.Identifier` ADS.
 
 use crate::alloc_budget::BudgetLease;
+use crate::buffer_pool::PooledBuf;
 use crate::error::CoreError;
-use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -32,7 +32,7 @@ pub enum WriterMsg {
         seg_index: u32,
         seg_start: u64,
         offset: u64,
-        data: Bytes,
+        data: PooledBuf,
         _lease: BudgetLease,
     },
     /// Non-blocking: snapshots written contiguous offsets and dispatches
@@ -216,7 +216,7 @@ fn writer_loop(
                 data,
                 _lease,
             } => {
-                write_all_at(file, offset, &data)?;
+                write_all_at(file, offset, data.as_slice())?;
                 let end = offset.saturating_add(data.len() as u64);
                 states
                     .entry(seg_index)
@@ -559,7 +559,7 @@ mod tests {
                     seg_index: 0,
                     seg_start: 0,
                     offset: i * 128,
-                    data: Bytes::from(vec![0xABu8; 128]),
+                    data: PooledBuf::unpooled(vec![0xABu8; 128]),
                     _lease: lease,
                 })
                 .await?;

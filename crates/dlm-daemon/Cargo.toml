@@ -15,6 +15,7 @@ dlm-ipc.workspace = true
 dlm-proto.workspace = true
 dlm-protocols.workspace = true
 dlm-storage.workspace = true
+libmimalloc-sys.workspace = true
 mimalloc.workspace = true
 reqwest.workspace = true
 url.workspace = true

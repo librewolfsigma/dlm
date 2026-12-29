@@ -9,6 +9,7 @@
 
 pub mod alloc_budget;
 pub mod auth_detect;
+pub mod buffer_pool;
 pub mod checksum;
 pub mod config;
 pub mod disk_writer;
@@ -27,6 +28,7 @@ pub mod task;
 pub mod worker;
 
 pub use alloc_budget::BufferBudget;
+pub use buffer_pool::{BufferPool, PooledBuf};
 pub use config::{EngineConfig, JobSpec};
 pub use error::CoreError;
 pub use host_policy::HostPolicyRegistry;
