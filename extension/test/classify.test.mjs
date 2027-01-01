@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 // `browser_api.ts` reads the `chrome` global at module scope; stub it for Node.
@@ -22,7 +23,9 @@ try {
     outfile: join(dir, "sniffer.mjs"),
     logLevel: "silent",
   });
-  const { classifyMedia } = await import(join(dir, "sniffer.mjs"));
+  // Windows: dynamic import() requires a file:// URL, not a bare absolute path
+  // (ERR_UNSUPPORTED_ESM_URL_SCHEME) — pathToFileURL is the portable form.
+  const { classifyMedia } = await import(pathToFileURL(join(dir, "sniffer.mjs")).href);
 
   let passed = 0;
   const failed = [];
