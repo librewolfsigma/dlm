@@ -72,8 +72,16 @@ QVariant JobTableModel::data(const QModelIndex& index, int role) const {
                                             : loc.t(QStringLiteral("common.unknown"));
         case ColStatus:
             return loc.t(QStringLiteral("state.%1").arg(j.state));
-        case ColProgress:
-            return bidiIsolate(QStringLiteral("%1%").arg(j.progressRatio() * 100.0, 0, 'f', 1));
+        case ColProgress: {
+            // Clamp the displayed percentage below 100% until the job is actually
+            // complete: rounding used to show "100.0%" while bytes were still missing.
+            const bool incomplete = j.totalBytes.has_value()
+                    && j.downloadedBytes < *j.totalBytes
+                    && j.state != QStringLiteral("completed");
+            const double shown = incomplete ? qMin(j.progressRatio() * 100.0, 99.9)
+                                            : j.progressRatio() * 100.0;
+            return bidiIsolate(QStringLiteral("%1%").arg(shown, 0, 'f', 1));
+        }
         case ColSpeed:
             return j.speedBps > 0 ? formatSpeed(j.speedBps) : QString();
         case ColEta:
