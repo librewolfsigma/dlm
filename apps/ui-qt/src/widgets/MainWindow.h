@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QTreeWidget>
+#include <QVector>
 
 class QSplitter;
 
@@ -54,6 +55,8 @@ private:
     void openProgressDialog(const QString& jobId);
     QString selectedJobId() const;
     void setupTray();
+    void quitApp(bool stopDaemon);
+    void syncTraySpeedChecks(quint64 currentBps);
     void persistUiState();
     void restoreUiState();
     void restoreSplitterSizes();
@@ -93,6 +96,11 @@ private:
     QAction* trayPauseAll_ = nullptr;
     QAction* trayExit_ = nullptr;
     QAction* trayExitAll_ = nullptr;
+    QAction* trayAddUrl_ = nullptr;
+    QAction* trayResumeAll_ = nullptr;
+    QMenu* traySpeedMenu_ = nullptr;
+    QAction* trayLimitOff_ = nullptr;
+    QVector<QAction*> trayLimitPresets_;
 
     QMenu* menuTasks_ = nullptr;
     QMenu* menuView_ = nullptr;
@@ -101,5 +109,6 @@ private:
     QJsonObject settings_;
     QString currentTheme_ = QStringLiteral("classic_light");
     bool quitting_ = false;
+    bool shuttingDown_ = false;
     QHash<QString, QPointer<ProgressDialog>> progressDialogs_;
 };

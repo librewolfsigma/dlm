@@ -55,10 +55,40 @@ pub enum BrowserMsg {
         #[serde(default)]
         headers: Vec<HeaderEntry>,
     },
+    AddMedia {
+        url: String,
+        #[serde(default = "default_media_fmt")]
+        format_selector: String,
+        #[serde(default)]
+        filename: Option<String>,
+        #[serde(default)]
+        referer: Option<String>,
+        #[serde(default)]
+        user_agent: Option<String>,
+        #[serde(default)]
+        headers: Vec<HeaderEntry>,
+    },
 }
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_media_fmt() -> String {
+    "bestvideo+bestaudio/best".to_owned()
+}
+
+pub fn valid_format_selector(fmt: &str) -> bool {
+    !fmt.is_empty()
+        && fmt.len() <= 128
+        && !fmt.starts_with('-')
+        && fmt.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '_' | '+' | '/' | '-' | '[' | ']' | '=' | '<' | '>' | ',' | '.'
+                )
+        })
 }
 
 #[derive(Debug, Serialize)]

@@ -88,3 +88,17 @@ label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   border: 1px solid #b4bac4;
   border-radius: 2px;
 }
+.kind-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: #e4ecef;
+  color: #0f4c5c;
+  flex-shrink: 0;
+}
+.kind-tag.stream { background: #0f4c5c; color: #ffffff; }
+.kind-tag.frag { background: #efe4ce; color: #7a5200; }
+.media-size { font-size: 10px; color: #5a6270; flex-shrink: 0; }
+.frag-details { margin-top: 6px; font-size: 11px; color: #5a6270; }
+.frag-details summary { cursor: pointer; margin-bottom: 4px; }

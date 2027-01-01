@@ -40,6 +40,15 @@ export type NativeRequest =
       referer?: string;
       user_agent?: string;
       headers: HeaderEntry[];
+    }
+  | {
+      op: "add_media";
+      url: string;
+      format_selector?: string;
+      filename?: string;
+      referer?: string;
+      user_agent?: string;
+      headers: HeaderEntry[];
     };
 
 export interface NativeReply {
