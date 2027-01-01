@@ -163,5 +163,9 @@
   "view.lang_fa": "فارسی (RTL)",
   "help.about": "درباره Seaway",
   "help.about_text": "Seaway 0.1.0\nمدیریت دانلود سریع و کم‌مصرف (موتور Rust + رابط Qt 6 Widgets).\nموتور بخش‌بندی با HTTP/1.1 چندسوکتی، افزونه مرورگر و رابط آماده RTL.",
-  "common.unknown": "نامشخص"
+  "common.unknown": "نامشخص",
+  "tray.add_url": "افزودن آدرس...",
+  "tray.resume_all": "ادامه همه",
+  "tray.speed_limit": "محدود کننده سرعت",
+  "tray.limit_off": "نامحدود"
 }

@@ -203,5 +203,48 @@ fn handle_msg(paths: &IpcPaths, msg: BrowserMsg) -> HostReply {
                 error: None,
             }
         }
+        BrowserMsg::AddMedia {
+            url,
+            format_selector,
+            filename,
+            referer,
+            user_agent,
+            headers,
+        } => {
+            if let Err(e) = validate_http_url(&url) {
+                return HostReply::err(e);
+            }
+            if !schema::valid_format_selector(&format_selector) {
+                return HostReply::err("invalid format selector");
+            }
+            match client.call(Request::AddMediaJob {
+                url,
+                format_selector,
+                filename,
+                save_dir: None,
+                referer,
+                user_agent,
+                headers: sanitize_headers(headers),
+            }) {
+                Ok(Response::JobCreated { job }) => HostReply {
+                    ok: true,
+                    job_id: Some(job.id.to_string()),
+                    daemon_version: None,
+                    filename: Some(job.filename),
+                    total_bytes: job.total_bytes,
+                    error: None,
+                },
+                Ok(Response::Ok) => HostReply {
+                    ok: true,
+                    job_id: None,
+                    daemon_version: None,
+                    filename: None,
+                    total_bytes: None,
+                    error: None,
+                },
+                Ok(_) => HostReply::err("unexpected add_media reply"),
+                Err(e) => HostReply::err(e.to_string()),
+            }
+        }
     }
 }

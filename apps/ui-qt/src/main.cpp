@@ -18,7 +18,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("Seaway"));
     app.setApplicationName(QStringLiteral("Seaway"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.0.1"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/seaway.svg")));
     app.setQuitOnLastWindowClosed(false); // keep tray alive when window hides
 

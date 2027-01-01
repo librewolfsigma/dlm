@@ -1,6 +1,6 @@
 import { extApi } from "../browser_api.js";
 import type { ExtensionConfig } from "../rules.js";
-import type { SniffedMedia } from "../sniffer.js";
+import type { SniffedMedia, TabMediaBuckets } from "../sniffer.js";
 
 const statusEl = document.getElementById("status") as HTMLSpanElement;
 const badgeEl = document.getElementById("ext-badge") as HTMLSpanElement;
@@ -8,9 +8,13 @@ const chkEnabled = document.getElementById("chk-enabled") as HTMLInputElement;
 const chkVideo = document.getElementById("chk-video") as HTMLInputElement;
 const chkPauseSite = document.getElementById("chk-pause-site") as HTMLInputElement;
 const mediaList = document.getElementById("media-list") as HTMLUListElement;
+const fragDetails = document.getElementById("frag-details") as HTMLDetailsElement;
+const fragSummary = document.getElementById("frag-summary") as HTMLElement;
+const fragList = document.getElementById("frag-list") as HTMLUListElement;
 
 let currentCfg: ExtensionConfig | null = null;
 let currentHost = "";
+let currentPageUrl = "";
 
 function renderBadge(enabled: boolean): void {
   badgeEl.textContent = enabled ? "ON" : "OFF";
@@ -59,46 +63,90 @@ async function init(): Promise<void> {
 
   const [active] = await extApi.tabs.query({ active: true, currentWindow: true });
   currentHost = siteHost(active?.url ?? "");
+  currentPageUrl = active?.url ?? "";
   renderSiteToggle();
 
-  const media = (await extApi.runtime.sendMessage({
+  const buckets = (await extApi.runtime.sendMessage({
     type: "dlm_get_tab_media",
-  })) as SniffedMedia[];
-  renderMedia(media ?? []);
+  })) as TabMediaBuckets;
+  renderMedia(buckets ?? { streams: [], media: [], fragments: [] });
 }
 
-function renderMedia(items: SniffedMedia[]): void {
+function formatSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function tagFor(item: SniffedMedia): string {
+  const low = item.url.toLowerCase();
+  if (item.kind === "stream") return low.includes(".mpd") ? "DASH" : "HLS";
+  if (item.kind === "fragment") return "CHUNK";
+  const ext = low.split("?")[0]?.split(".").pop();
+  if (ext && ext.length <= 5) return ext.toUpperCase();
+  return item.mime.startsWith("audio/") ? "AUDIO" : "VIDEO";
+}
+
+function buildRow(item: SniffedMedia): HTMLLIElement {
+  const li = document.createElement("li");
+  const tag = document.createElement("span");
+  tag.className = item.kind === "stream" ? "kind-tag stream" : item.kind === "fragment" ? "kind-tag frag" : "kind-tag";
+  tag.textContent = tagFor(item);
+
+  const name = document.createElement("span");
+  name.className = "media-name";
+  name.textContent = item.url.split("?")[0]?.split("/").pop() || item.mime;
+  name.title = item.url;
+
+  const sizeEl = document.createElement("span");
+  sizeEl.className = "media-size";
+  sizeEl.textContent = formatSize(item.size);
+
+  const btn = document.createElement("button");
+  btn.className = "btn";
+  btn.textContent = item.kind === "stream" ? "Stream" : "Get";
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    btn.textContent = "...";
+    void extApi.runtime
+      .sendMessage({
+        type: "dlm_send_url",
+        url: item.url,
+        kind: item.kind,
+        page_url: currentPageUrl,
+      })
+      .then((r) => {
+        const rep = r as { ok?: boolean };
+        btn.textContent = rep?.ok ? (item.kind === "stream" ? "Queued" : "Sent") : "Err";
+      });
+  });
+
+  li.append(tag, name, sizeEl, btn);
+  return li;
+}
+
+function renderMedia(buckets: TabMediaBuckets): void {
   mediaList.replaceChildren();
-  if (items.length === 0) {
+  const top = [...buckets.streams, ...buckets.media];
+  if (top.length === 0) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "No direct media detected.";
+    li.textContent =
+      buckets.fragments.length > 0
+        ? "Only raw fragments detected (see below)."
+        : "No direct media detected.";
     mediaList.appendChild(li);
-    return;
+  } else {
+    for (const item of top) mediaList.appendChild(buildRow(item));
   }
 
-  for (const item of items) {
-    const li = document.createElement("li");
-    const name = document.createElement("span");
-    name.className = "media-name";
-    const fileLabel = item.url.split("?")[0]?.split("/").pop() || item.mime;
-    name.textContent = fileLabel;
-    name.title = item.url;
-
-    const btn = document.createElement("button");
-    btn.className = "btn";
-    btn.textContent = "Get";
-    btn.addEventListener("click", () => {
-      btn.disabled = true;
-      btn.textContent = "...";
-      void extApi.runtime.sendMessage({ type: "dlm_send_url", url: item.url }).then((r) => {
-        const rep = r as { ok?: boolean };
-        btn.textContent = rep?.ok ? "Sent" : "Err";
-      });
-    });
-
-    li.append(name, btn);
-    mediaList.appendChild(li);
+  fragList.replaceChildren();
+  if (buckets.fragments.length > 0) {
+    fragDetails.hidden = false;
+    fragSummary.textContent = `Fragments (${buckets.fragments.length} — raw chunks, may not play alone)`;
+    for (const f of buckets.fragments) fragList.appendChild(buildRow(f));
+  } else {
+    fragDetails.hidden = true;
   }
 }
 

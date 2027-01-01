@@ -8,6 +8,7 @@
 #include "dialogs/SchedulerDialog.h"
 #include "i18n/LocaleManager.h"
 
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -15,11 +16,13 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFont>
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPair>
 #include <QSettings>
 
 #include <QSplitter>
@@ -214,32 +217,110 @@ void MainWindow::buildUi() {
     statusBar()->addPermanentWidget(stDaemon_);
 }
 
+void MainWindow::quitApp(bool stopDaemon) {
+    if (shuttingDown_) return;
+    shuttingDown_ = true;
+    quitting_ = true;
+    persistUiState();
+
+    auto finish = [this]() {
+        if (tray_) tray_->hide();
+        QCoreApplication::quit();
+    };
+
+    if (!stopDaemon || !client_->isReady()) {
+        finish();
+        return;
+    }
+
+    QJsonObject req;
+    req.insert(QStringLiteral("type"), QStringLiteral("shutdown"));
+    client_->sendRequest(req, [finish](bool, const QJsonObject&, const QString&) {
+        finish();
+    });
+    // Fallback if the pipe drops before the shutdown reply arrives.
+    QTimer::singleShot(800, this, finish);
+}
+
+void MainWindow::syncTraySpeedChecks(quint64 currentBps) {
+    if (!trayLimitOff_) return;
+    bool matched = false;
+    for (QAction* act : trayLimitPresets_) {
+        const quint64 v = act->data().toULongLong();
+        const bool isMatch = (currentBps > 0 && v == currentBps);
+        act->setChecked(isMatch);
+        if (isMatch) matched = true;
+    }
+    trayLimitOff_->setChecked(currentBps == 0 || !matched);
+}
+
 void MainWindow::setupTray() {
     tray_ = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/seaway.svg")), this);
     auto* menu = new QMenu(this);
-    trayShow_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.show")));
-    trayPauseAll_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.pause_all")));
+    const auto& loc = LocaleManager::instance();
+
+    trayShow_ = menu->addAction(loc.t(QStringLiteral("tray.show")));
+    QFont boldFont = trayShow_->font();
+    boldFont.setBold(true);
+    trayShow_->setFont(boldFont);
+    trayAddUrl_ = menu->addAction(loc.t(QStringLiteral("tray.add_url")));
     menu->addSeparator();
-    trayExit_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.exit")));
-    trayExitAll_ = menu->addAction(LocaleManager::instance().t(QStringLiteral("tray.exit_all")));
+    trayPauseAll_ = menu->addAction(loc.t(QStringLiteral("tray.pause_all")));
+    trayResumeAll_ = menu->addAction(loc.t(QStringLiteral("tray.resume_all")));
+
+    traySpeedMenu_ = menu->addMenu(loc.t(QStringLiteral("tray.speed_limit")));
+    auto* group = new QActionGroup(traySpeedMenu_);
+    group->setExclusive(true);
+
+    trayLimitOff_ = traySpeedMenu_->addAction(loc.t(QStringLiteral("tray.limit_off")));
+    trayLimitOff_->setCheckable(true);
+    trayLimitOff_->setData(static_cast<qulonglong>(0));
+    trayLimitOff_->setChecked(true);
+    group->addAction(trayLimitOff_);
+    traySpeedMenu_->addSeparator();
+
+    const QVector<QPair<QString, qulonglong>> presets = {
+        {QStringLiteral("500 KB/s"), 500ULL * 1024ULL},
+        {QStringLiteral("1 MB/s"), 1024ULL * 1024ULL},
+        {QStringLiteral("2 MB/s"), 2ULL * 1024ULL * 1024ULL},
+        {QStringLiteral("5 MB/s"), 5ULL * 1024ULL * 1024ULL},
+        {QStringLiteral("10 MB/s"), 10ULL * 1024ULL * 1024ULL},
+    };
+    trayLimitPresets_.clear();
+    for (const auto& p : presets) {
+        QAction* act = traySpeedMenu_->addAction(p.first);
+        act->setCheckable(true);
+        act->setData(p.second);
+        group->addAction(act);
+        trayLimitPresets_.append(act);
+    }
+    connect(group, &QActionGroup::triggered, this, [this](QAction* act) {
+        const qulonglong bps = act->data().toULongLong();
+        QJsonObject req;
+        req.insert(QStringLiteral("type"), QStringLiteral("set_global_speed_limit"));
+        req.insert(QStringLiteral("bytes_per_sec"),
+                   bps == 0 ? QJsonValue::Null : QJsonValue(static_cast<qint64>(bps)));
+        client_->sendRequest(req);
+    });
+
+    menu->addSeparator();
+    trayExit_ = menu->addAction(loc.t(QStringLiteral("tray.exit")));
+    trayExitAll_ = menu->addAction(loc.t(QStringLiteral("tray.exit_all")));
 
     connect(trayShow_, &QAction::triggered, this, [this]() {
         showNormal();
         raise();
         activateWindow();
     });
+    connect(trayAddUrl_, &QAction::triggered, this, &MainWindow::onAddUrl);
     connect(trayPauseAll_, &QAction::triggered, this, &MainWindow::onStopAll);
-    connect(trayExit_, &QAction::triggered, this, [this]() {
-        quitting_ = true;
-        close();
-    });
-    connect(trayExitAll_, &QAction::triggered, this, [this]() {
+    connect(trayResumeAll_, &QAction::triggered, this, [this]() {
         QJsonObject req;
-        req.insert(QStringLiteral("type"), QStringLiteral("shutdown"));
+        req.insert(QStringLiteral("type"), QStringLiteral("resume_all"));
         client_->sendRequest(req);
-        quitting_ = true;
-        close();
     });
+    connect(trayExit_, &QAction::triggered, this, [this]() { quitApp(false); });
+    connect(trayExitAll_, &QAction::triggered, this, [this]() { quitApp(true); });
     connect(tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::DoubleClick || reason == QSystemTrayIcon::Trigger) {
             showNormal();
@@ -247,6 +328,7 @@ void MainWindow::setupTray() {
             activateWindow();
         }
     });
+
     tray_->setContextMenu(menu);
     tray_->show();
 }
@@ -290,7 +372,11 @@ void MainWindow::retranslateUi() {
 
     if (trayShow_) {
         trayShow_->setText(loc.t(QStringLiteral("tray.show")));
+        trayAddUrl_->setText(loc.t(QStringLiteral("tray.add_url")));
         trayPauseAll_->setText(loc.t(QStringLiteral("tray.pause_all")));
+        trayResumeAll_->setText(loc.t(QStringLiteral("tray.resume_all")));
+        traySpeedMenu_->setTitle(loc.t(QStringLiteral("tray.speed_limit")));
+        trayLimitOff_->setText(loc.t(QStringLiteral("tray.limit_off")));
         trayExit_->setText(loc.t(QStringLiteral("tray.exit")));
         trayExitAll_->setText(loc.t(QStringLiteral("tray.exit_all")));
     }
@@ -462,6 +548,9 @@ void MainWindow::onEventReceived(const QJsonObject& ev) {
                 {QStringLiteral("limit"), formatSpeed(lim)},
             }));
         }
+        syncTraySpeedChecks(ev.value(QStringLiteral("global_speed_limit_bps")).isNull()
+                                ? 0ULL
+                                : static_cast<quint64>(ev.value(QStringLiteral("global_speed_limit_bps")).toInteger(0)));
         if (!ev.value(QStringLiteral("free_disk_bytes")).isNull()) {
             const quint64 free = static_cast<quint64>(ev.value(QStringLiteral("free_disk_bytes")).toDouble(0));
             stDisk_->setText(loc.tFormat(QStringLiteral("status.disk_free"), {

@@ -163,5 +163,9 @@
   "view.lang_fa": "فارسی (RTL)",
   "help.about": "About Seaway",
   "help.about_text": "Seaway 0.1.0\nFast, low-memory download manager (Rust engine + Qt 6 Widgets UI).\nMulti-socket HTTP/1.1 segmented engine, browser extension, RTL-ready Qt interface.",
-  "common.unknown": "Unknown"
+  "common.unknown": "Unknown",
+  "tray.add_url": "Add URL...",
+  "tray.resume_all": "Resume All",
+  "tray.speed_limit": "Speed Limiter",
+  "tray.limit_off": "Unlimited"
 }

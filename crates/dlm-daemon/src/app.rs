@@ -343,6 +343,10 @@ impl DaemonApp {
                 self.resume_job(job_id).await?;
                 Ok(Response::Ok)
             }
+            Request::ResumeAll => {
+                self.resume_all().await?;
+                Ok(Response::Ok)
+            }
             Request::RefreshJobAuth {
                 job_id,
                 new_url,
@@ -1248,6 +1252,36 @@ impl DaemonApp {
             .await
             .map_err(|e| storage_err(&e))?;
         self.emit_job_updated(job_id).await;
+        self.pump_scheduler().await;
+        Ok(())
+    }
+
+    /// Resumes only `paused` jobs (never blindly retries `failed`, `needs_browser_auth`, or `cancelled`).
+    pub async fn resume_all(self: &Arc<Self>) -> Result<(), ProtocolError> {
+        let now = now_unix();
+        let ids: Vec<JobId> = self
+            .db
+            .call(move |s| {
+                let mut stmt = s
+                    .conn()
+                    .prepare("SELECT id FROM jobs WHERE state = 'paused'")?;
+                let found = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .filter_map(Result::ok)
+                    .filter_map(|raw| JobId::parse(&raw).ok())
+                    .collect::<Vec<_>>();
+                s.conn().execute(
+                    "UPDATE jobs SET state = 'queued', updated_at = ?1 WHERE state = 'paused'",
+                    [now],
+                )?;
+                Ok(found)
+            })
+            .await
+            .map_err(|e| storage_err(&e))?;
+
+        for id in ids {
+            self.emit_job_updated(id).await;
+        }
         self.pump_scheduler().await;
         Ok(())
     }

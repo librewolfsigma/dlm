@@ -114,6 +114,7 @@ pub enum Request {
     ResumeJob {
         job_id: JobId,
     },
+    ResumeAll,
     RefreshJobAuth {
         job_id: JobId,
         new_url: String,

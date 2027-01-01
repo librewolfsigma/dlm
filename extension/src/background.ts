@@ -9,7 +9,8 @@ import {
   loadConfig,
   saveConfig,
 } from "./rules.js";
-import { getMediaForTab, installMediaSniffer } from "./sniffer.js";
+import { getMediaForTab, installMediaSniffer, pickBestMedia } from "./sniffer.js";
+import type { MediaKind } from "./sniffer.js";
 
 const MENU_DOWNLOAD_LINK = "dlm-download-link";
 const MENU_DOWNLOAD_PAGE = "dlm-download-media";
@@ -130,19 +131,29 @@ extApi.contextMenus.onClicked.addListener(async (info, tab) => {
       });
     })();
   } else if (info.menuItemId === MENU_DOWNLOAD_PAGE && tab?.id !== undefined) {
-    const media = (await getMediaForTab(tab.id))[0];
+    const media = pickBestMedia(await getMediaForTab(tab.id));
     if (!media) return;
     void (async () => {
       const headers = await collectHeadersForUrl(media.url, tab.url);
-      await sendNative({
-        op: "add_download",
-        url: media.url,
-        referer: tab.url,
-        user_agent: navigator.userAgent,
-        headers,
-        tab_url: tab.url,
-        start_immediately: true,
-      });
+      if (media.kind === "stream") {
+        await sendNative({
+          op: "add_media",
+          url: media.url,
+          referer: tab.url,
+          user_agent: navigator.userAgent,
+          headers,
+        });
+      } else {
+        await sendNative({
+          op: "add_download",
+          url: media.url,
+          referer: tab.url,
+          user_agent: navigator.userAgent,
+          headers,
+          tab_url: tab.url,
+          start_immediately: true,
+        });
+      }
     })();
   } else if (info.menuItemId === MENU_ALL_LINKS && tab?.id !== undefined) {
     void (async () => {
@@ -179,7 +190,14 @@ extApi.contextMenus.onClicked.addListener(async (info, tab) => {
 
 extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   void (async () => {
-    const m = msg as { type?: string; url?: string; job_id?: string; config?: unknown };
+    const m = msg as {
+      type?: string;
+      url?: string;
+      page_url?: string;
+      kind?: MediaKind;
+      job_id?: string;
+      config?: unknown;
+    };
     if (m.type === "dlm_ping") {
       sendResponse(await sendNative({ op: "ping" }));
     } else if (m.type === "dlm_get_config") {
@@ -192,22 +210,39 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (m.type === "dlm_get_tab_media") {
       const [active] = await extApi.tabs.query({ active: true, currentWindow: true });
       sendResponse(
-        active?.id !== undefined ? await getMediaForTab(active.id) : [],
+        active?.id !== undefined
+          ? await getMediaForTab(active.id)
+          : { streams: [], media: [], fragments: [] },
       );
     } else if (m.type === "dlm_send_url" && typeof m.url === "string" && isHttpUrl(m.url)) {
-      const ref = sender.tab?.url;
+      const ref =
+        typeof m.page_url === "string" && isHttpUrl(m.page_url)
+          ? m.page_url
+          : sender.tab?.url;
       const headers = await collectHeadersForUrl(m.url, ref);
-      sendResponse(
-        await sendNative({
-          op: "add_download",
-          url: m.url,
-          referer: ref,
-          user_agent: navigator.userAgent,
-          headers,
-          tab_url: ref,
-          start_immediately: true,
-        }),
-      );
+      if (m.kind === "stream") {
+        sendResponse(
+          await sendNative({
+            op: "add_media",
+            url: m.url,
+            referer: ref,
+            user_agent: navigator.userAgent,
+            headers,
+          }),
+        );
+      } else {
+        sendResponse(
+          await sendNative({
+            op: "add_download",
+            url: m.url,
+            referer: ref,
+            user_agent: navigator.userAgent,
+            headers,
+            tab_url: ref,
+            start_immediately: true,
+          }),
+        );
+      }
     } else if (
       m.type === "dlm_refresh_auth" &&
       typeof m.job_id === "string" &&
