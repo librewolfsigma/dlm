@@ -9,7 +9,7 @@
   <key>CFBundleDisplayName</key>
   <string>Seaway Download Manager</string>
   <key>CFBundleIdentifier</key>
-  <string>io.dlm.DLM</string>
+  <string>io.seaway.Seaway</string>
   <key>CFBundleVersion</key>
   <string>@APP_VERSION@</string>
   <key>CFBundleShortVersionString</key>

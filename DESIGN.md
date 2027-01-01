@@ -1,4 +1,4 @@
-# DLM UI Design Contract (Zero AI Slop, RTL-First)
+# Seaway UI Design Contract (Zero AI Slop, RTL-First)
 
 ## Reference Spirit
 Timeless, dense, honest desktop utility in the lineage of **IDM 6.x** and **qBittorrent**:

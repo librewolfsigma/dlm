@@ -1,5 +1,5 @@
 //! Detects login walls, expired signed URLs, and Cloudflare/bot HTML challenges
-//! so DLM surfaces `NeedsBrowserAuth` instead of saving HTML garbage as `game.iso`.
+//! so Seaway surfaces `NeedsBrowserAuth` instead of saving HTML garbage as `game.iso`.
 
 use crate::filename::file_extension_lower;
 use reqwest::StatusCode;

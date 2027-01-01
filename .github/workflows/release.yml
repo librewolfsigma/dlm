@@ -92,29 +92,29 @@ jobs:
             cp target/release/dlm-daemon.exe target/release/dlm-native-host.exe target/release/dlm-cli.exe dist/
             cp apps/ui-qt/build-qt/dlm-ui-qt.exe dist/
             windeployqt --release --no-translations --no-opengl-sw dist/dlm-ui-qt.exe
-            (cd dist && 7z a "../dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.zip" ./*)
+            (cd dist && 7z a "../seaway-${{ matrix.label }}-${GITHUB_REF_NAME}.zip" ./*)
           elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
             cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
             cp -R apps/ui-qt/build-qt/dlm-ui-qt.app dist/
-            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+            tar -C dist -czf "seaway-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
           else
             cp target/release/dlm-daemon target/release/dlm-native-host target/release/dlm-cli dist/
             cp apps/ui-qt/build-qt/dlm-ui-qt dist/
-            cp packaging/linux/install_native_host.sh packaging/linux/dlm.desktop dist/
-            tar -C dist -czf "dlm-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
+            cp packaging/linux/install_native_host.sh packaging/linux/seaway.desktop dist/
+            tar -C dist -czf "seaway-${{ matrix.label }}-${GITHUB_REF_NAME}.tar.gz" .
           fi
           (cd dist && find . -maxdepth 1 -type f -print0 | xargs -0 sha256sum > "../SHA256SUMS-${{ matrix.label }}.txt")
       - name: Sigstore provenance attestation (official action)
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dlm-${{ matrix.label }}-*
+            seaway-${{ matrix.label }}-*
             SHA256SUMS-${{ matrix.label }}.txt
       - name: Publish packages to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dlm-${{ matrix.label }}-*
+            seaway-${{ matrix.label }}-*
             SHA256SUMS-${{ matrix.label }}.txt
 
   extension:
@@ -127,20 +127,20 @@ jobs:
         with:
           node-version: "22"
       - run: cd extension && npm ci && npm run build:all
-      - run: (cd extension/dist/chromium && zip -r ../../../dlm-ext-chromium-${GITHUB_REF_NAME}.zip .)
-      - run: (cd extension/dist/firefox && zip -r ../../../dlm-ext-firefox-${GITHUB_REF_NAME}.zip .)
-      - run: sha256sum dlm-ext-*.zip > SHA256SUMS-extension.txt
+      - run: (cd extension/dist/chromium && zip -r ../../../seaway-ext-chromium-${GITHUB_REF_NAME}.zip .)
+      - run: (cd extension/dist/firefox && zip -r ../../../seaway-ext-firefox-${GITHUB_REF_NAME}.zip .)
+      - run: sha256sum seaway-ext-*.zip > SHA256SUMS-extension.txt
       - name: Sigstore provenance attestation (official action)
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dlm-ext-chromium-*
-            dlm-ext-firefox-*
+            seaway-ext-chromium-*
+            seaway-ext-firefox-*
             SHA256SUMS-extension.txt
       - name: Publish extensions to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dlm-ext-chromium-*
-            dlm-ext-firefox-*
+            seaway-ext-chromium-*
+            seaway-ext-firefox-*
             SHA256SUMS-extension.txt

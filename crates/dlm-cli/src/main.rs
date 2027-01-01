@@ -1,4 +1,4 @@
-//! Headless DLM CLI: direct engine benchmark (`get`) + daemon IPC controller.
+//! Headless Seaway CLI: direct engine benchmark (`get`) + daemon IPC controller.
 
 #![forbid(unsafe_code)]
 

@@ -1,4 +1,4 @@
-# DLM Final QA Matrix
+# Seaway Final QA Matrix
 
 Consolidated acceptance matrix for the **v0.1.0** release line. Phase 5b
 items were verified live (local range server, Xvfb UI runs, SIGKILL crash

@@ -1,4 +1,4 @@
-# DLM Architecture & Non-Negotiable Invariants
+# Seaway Architecture & Non-Negotiable Invariants
 
 ## Runtime Topology
 Three independent processes:

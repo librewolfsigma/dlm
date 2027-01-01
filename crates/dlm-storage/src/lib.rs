@@ -1,4 +1,4 @@
-//! SQLite (WAL mode) persistence layer for DLM.
+//! SQLite (WAL mode) persistence layer for Seaway.
 
 #![forbid(unsafe_code)]
 

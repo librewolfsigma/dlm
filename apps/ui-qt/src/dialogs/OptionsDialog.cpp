@@ -82,7 +82,7 @@ OptionsDialog::OptionsDialog(const QJsonObject& currentSettings, DaemonClient* c
 
     uaEdit_ = new QLineEdit(base_.value(QStringLiteral("user_agent")).toString(), this);
     uaEdit_->setLayoutDirection(Qt::LeftToRight);
-    uaEdit_->setPlaceholderText(QStringLiteral("Mozilla/5.0 (compatible; DLM/0.1)"));
+    uaEdit_->setPlaceholderText(QStringLiteral("Mozilla/5.0 (compatible; Seaway/0.1)"));
 
     minDiskMbSpin_ = new QSpinBox(this);
     minDiskMbSpin_->setRange(0, 1024 * 1024);

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.dlm.daemon</string>
+  <string>com.seaway.daemon</string>
   <key>ProgramArguments</key>
   <array>
     <string>@DAEMON_BINARY_PATH@</string>

@@ -51,7 +51,7 @@ impl Default for EngineConfig {
             progress_interval: Duration::from_millis(200),
             global_buffer_budget_bytes: 64 * 1024 * 1024,
             per_job_buffer_budget_bytes: 8 * 1024 * 1024,
-            default_user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
+            default_user_agent: "Mozilla/5.0 (compatible; Seaway/0.1)".to_owned(),
             force_http1_for_segments: true,
             proxy: dlm_proto::settings::ProxySettings::default(),
             single_job_mode: false,

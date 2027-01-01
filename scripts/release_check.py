@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DLM Phase 6 release gate runner.
+"""Seaway release gate runner.
 
 Executes every fast automated gate in order, prints a PASS/FAIL table with
 durations, and exits non-zero on the first semantic failure (all gates still
@@ -69,7 +69,7 @@ def check_required_files() -> tuple[bool, float]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="DLM release gate runner")
+    parser = argparse.ArgumentParser(description="Seaway release gate runner")
     parser.add_argument("--fast", action="store_true", help="skip release build and workspace tests")
     args = parser.parse_args()
 

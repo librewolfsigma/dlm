@@ -1,4 +1,4 @@
-//! 7-scenario adversarial HTTP benchmark harness for DLM Engine v2:
+//! 7-scenario adversarial HTTP benchmark harness for the Seaway engine (v2):
 //!   1. `1g_fast`       — 1 GiB unthrottled loopback (raw MB/s ceiling)
 //!   2. `100m_capped`   — 100 MiB, 2 MiB/s cap per connection
 //!   3. `100m_latency`  — 100 MiB, 150 ms TTFB latency per request

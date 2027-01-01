@@ -191,7 +191,7 @@ impl Default for AppSettings {
             theme: "classic_light".to_owned(),
             start_minimized: false,
             close_to_tray: true,
-            user_agent: "Mozilla/5.0 (compatible; DLM/0.1)".to_owned(),
+            user_agent: "Mozilla/5.0 (compatible; Seaway/0.1)".to_owned(),
             force_http1_for_segments: true,
             proxy: ProxySettings::default(),
         }
