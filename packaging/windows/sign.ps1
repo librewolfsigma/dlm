@@ -2,17 +2,18 @@
 #
 # Signs the release binaries and the Inno Setup installer with an EV/OV
 # certificate from the Windows certificate store, or from a PFX when
-# DLM_SIGN_PFX is set. Signing is skipped when no certificate is configured
+# SEAWAY_SIGN_PFX is set. Signing is skipped when no certificate is configured
 # so unsigned CI builds keep working.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\sign.ps1 `
 #     -Files dist\dlm-daemon.exe,dist\dlm-cli.exe,dist\dlm-native-host.exe `
-#            ,dist\dlm-ui-qt.exe,dist\DLM-Setup-0.1.0.exe
+#            ,dist\dlm-ui-qt.exe,dist\Seaway-Setup-0.0.1.exe
 #   # Environment (optional):
-#   #   DLM_SIGN_PFX=C:\certs\dlm.pfx        DLM_SIGN_PFX_PASS=...   (file-based)
-#   #   DLM_SIGN_SUBJECT="DLM Project"        (store-based lookup by subject)
-#   #   DLM_SIGN_TS_URL=http://timestamp.digicert.com
+#   #   SEAWAY_SIGN_PFX=C:\certs\seaway.pfx      SEAWAY_SIGN_PFX_PASS=...   (file-based)
+#   #   SEAWAY_SIGN_SUBJECT="Seaway Project"     (store-based lookup by subject)
+#   #   SEAWAY_SIGN_TS_URL=http://timestamp.digicert.com
+#   # Legacy DLM_SIGN_* variables keep working as fallbacks for existing setups.
 
 param(
     [Parameter(Mandatory = $true)]
@@ -21,21 +22,32 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$TsUrl = if ($env:DLM_SIGN_TS_URL) { $env:DLM_SIGN_TS_URL } else { "http://timestamp.digicert.com" }
+function Get-SignEnv($Name) {
+    $new = "SEAWAY_SIGN_$Name"
+    $old = "DLM_SIGN_$Name"
+    if ([Environment]::GetEnvironmentVariable($new)) { return [Environment]::GetEnvironmentVariable($new) }
+    return [Environment]::GetEnvironmentVariable($old)
+}
+
+$TsUrl = if (Get-SignEnv "TS_URL") { Get-SignEnv "TS_URL" } else { "http://timestamp.digicert.com" }
+
+$PfxPath = Get-SignEnv "PFX"
+$PfxPass = Get-SignEnv "PFX_PASS"
+$Subject = Get-SignEnv "SUBJECT"
 
 $SetParams = @()
-if ($env:DLM_SIGN_PFX) {
-    if (-not (Test-Path $env:DLM_SIGN_PFX)) {
-        Write-Error "DLM_SIGN_PFX points to a missing PFX file: $env:DLM_SIGN_PFX"
+if ($PfxPath) {
+    if (-not (Test-Path $PfxPath)) {
+        Write-Error "SEAWAY_SIGN_PFX (or legacy DLM_SIGN_PFX) points to a missing PFX file: $PfxPath"
     }
-    $SetParams += @("/f", $env:DLM_SIGN_PFX)
-    if ($env:DLM_SIGN_PFX_PASS) {
-        $SetParams += @("/p", $env:DLM_SIGN_PFX_PASS)
+    $SetParams += @("/f", $PfxPath)
+    if ($PfxPass) {
+        $SetParams += @("/p", $PfxPass)
     }
-} elseif ($env:DLM_SIGN_SUBJECT) {
-    $SetParams += @("/n", $env:DLM_SIGN_SUBJECT)
+} elseif ($Subject) {
+    $SetParams += @("/n", $Subject)
 } else {
-    Write-Host "No DLM_SIGN_PFX or DLM_SIGN_SUBJECT configured; skipping signing."
+    Write-Host "No SEAWAY_SIGN_PFX / SEAWAY_SIGN_SUBJECT (or legacy DLM_SIGN_*) configured; skipping signing."
     exit 0
 }
 

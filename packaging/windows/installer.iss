@@ -26,7 +26,7 @@ Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\DLM"; Filename: "{app}\dlm-ui-qt.exe"
+Name: "{group}\Seaway"; Filename: "{app}\dlm-ui-qt.exe"
 Name: "{userstartup}\Seaway Daemon"; Filename: "{app}\dlm-daemon.exe"; Tasks: autostart
 
 [Registry]

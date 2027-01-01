@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-DLM itself is licensed under **GNU GPL v3.0 or later** (`LICENSE`).
+Seaway itself is licensed under **GNU GPL v3.0 or later** (`LICENSE`).
 
 ## Dynamically Linked Libraries
 - **Qt 6** (`Core`, `Widgets`, `Network`, `Svg`) — dynamically linked under **LGPL-3.0**.

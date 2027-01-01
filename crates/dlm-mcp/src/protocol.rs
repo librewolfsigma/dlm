@@ -16,7 +16,7 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
 
 pub const MAX_MCP_LINE_BYTES: usize = 1024 * 1024; // 1 MiB cap per JSON-RPC line
 
-pub const SERVER_INSTRUCTIONS: &str = "Control the local DLM download manager (add, probe, list, pause, resume, delete, limit). \
+pub const SERVER_INSTRUCTIONS: &str = "Control the local Seaway download manager (add, probe, list, pause, resume, delete, limit). \
      Never pass local file paths outside the user's downloads directory. \
      Ask confirmation before calling dlm_delete_download with delete_files=true.";
 
@@ -96,7 +96,7 @@ pub fn tools_list_result() -> Value {
         "tools": [
             tool_def(
                 "dlm_ping",
-                "Verify connectivity to the local DLM daemon.",
+                "Verify connectivity to the local Seaway daemon.",
                 &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true, false, true
             ),
@@ -116,7 +116,7 @@ pub fn tools_list_result() -> Value {
             ),
             tool_def(
                 "dlm_add_download",
-                "Queue a new HTTP/HTTPS download in DLM.",
+                "Queue a new HTTP/HTTPS download in Seaway.",
                 &json!({
                     "type": "object",
                     "required": ["url"],

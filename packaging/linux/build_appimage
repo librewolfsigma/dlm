@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a portable DLM AppImage (Phase 6 packaging).
+# Builds a portable Seaway AppImage (Phase 6 packaging).
 #
 # Prerequisites: cargo, appimagetool (auto-downloaded if absent),
 #   Qt 6 dev packages (qt6-base-dev) for the GUI, linuxdeploy for bundling Qt libs.
@@ -11,25 +11,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)"
 CLI_ONLY="${1:-}"
-WORK="${DLM_APPIMAGE_DIR:-$(mktemp -d)}"
-APPDIR="$WORK/DLM.AppDir"
+WORK="${SEAWAY_APPIMAGE_DIR:-${DLM_APPIMAGE_DIR:-$(mktemp -d)}}"
+APPDIR="$WORK/Seaway.AppDir"
 ARCH="$(uname -m)"
 
 echo "== Building release binaries (cargo) =="
 (cd "$ROOT" && cargo build --release --workspace)
 
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m 755 "$ROOT/target/release/dlm-daemon"      "$APPDIR/usr/bin/"
 install -m 755 "$ROOT/target/release/dlm-cli"         "$APPDIR/usr/bin/"
 install -m 755 "$ROOT/target/release/dlm-native-host" "$APPDIR/usr/bin/"
 
-cat > "$APPDIR/usr/share/applications/dlm.desktop" <<EOF
+cat > "$APPDIR/usr/share/applications/seaway.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=DLM Download Manager
+Name=Seaway Download Manager
 Exec=dlm-ui-qt
-Icon=dlm
+Icon=seaway
 Categories=Network;FileTransfer;
 EOF
 
@@ -40,9 +40,13 @@ else
   install -m 755 "$ROOT/target/release/dlm-ui-qt"  "$APPDIR/AppRun"
 fi
 
-if [ -f "$ROOT/apps/ui-qt/resources/icons/app.svg" ]; then
-  install -m 644 "$ROOT/apps/ui-qt/resources/icons/app.svg" \
-    "$APPDIR/usr/share/icons/hicolor/scalable/apps/dlm.svg"
+if [ -f "$ROOT/apps/ui-qt/resources/icons/seaway.svg" ]; then
+  install -m 644 "$ROOT/apps/ui-qt/resources/icons/seaway.svg" \
+    "$APPDIR/usr/share/icons/hicolor/scalable/apps/seaway.svg"
+fi
+if [ -f "$ROOT/packaging/icons/seaway-256.png" ]; then
+  install -m 644 "$ROOT/packaging/icons/seaway-256.png" \
+    "$APPDIR/usr/share/icons/hicolor/256x256/apps/seaway.png"
 fi
 
 # Native messaging manifests with AppImage-relative host paths.
@@ -65,4 +69,4 @@ else
   "$WORK/linuxdeploy" --appdir "$APPDIR" --output appimage
 fi
 
-echo "== AppImage ready: $WORK/DLM-$VERSION-$ARCH.AppImage (see linuxdeploy output for the exact name) =="
+echo "== AppImage ready: $WORK/Seaway-$VERSION-$ARCH.AppImage (see linuxdeploy output for the exact name) =="

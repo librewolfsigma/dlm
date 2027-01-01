@@ -272,7 +272,7 @@ pub async fn download_media(
         "--progress-delta",
         "0.25",
         "--progress-template",
-        "download:DLM|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s",
+        "download:SEAWAY|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.speed)s|%(progress.eta)s",
         "-f",
     ])
     .arg(&args.format_selector)
@@ -367,7 +367,7 @@ pub async fn download_media(
 }
 
 pub fn parse_progress_line(line: &str) -> Option<YtdlpProgress> {
-    let rest = line.strip_prefix("DLM|")?;
+    let rest = line.strip_prefix("SEAWAY|")?;
     let mut parts = rest.split('|');
     let _pct = parts.next()?;
     let dl = parse_opt_u64(parts.next()?);
@@ -441,7 +441,7 @@ mod tests {
         assert!(validate_format_selector("--exec=id").is_err());
         assert!(validate_format_selector("best;rm -rf /").is_err());
 
-        let p = parse_progress_line("DLM| 42.3%|1048576|2478900|524288.5|3");
+        let p = parse_progress_line("SEAWAY| 42.3%|1048576|2478900|524288.5|3");
         assert_eq!(
             p.map(|x| (
                 x.downloaded_bytes,
@@ -459,7 +459,7 @@ mod tests {
         let mut stream = Vec::new();
         stream.extend_from_slice(&huge_line);
         stream.push(b'\n');
-        stream.extend_from_slice(b"DLM| 1%|10|20|30|4\n");
+        stream.extend_from_slice(b"SEAWAY| 1%|10|20|30|4\n");
         let mut cur = std::io::Cursor::new(stream);
         let mut out = Vec::new();
         let n = read_line_capped(&mut cur, &mut out, MAX_PROGRESS_LINE_BYTES)
@@ -474,6 +474,6 @@ mod tests {
             .unwrap_or_default();
         assert!(n2 < MAX_PROGRESS_LINE_BYTES);
         let line = std::str::from_utf8(&out).unwrap_or_default();
-        assert_eq!(line.trim(), "DLM| 1%|10|20|30|4");
+        assert_eq!(line.trim(), "SEAWAY| 1%|10|20|30|4");
     }
 }

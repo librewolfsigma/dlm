@@ -1,5 +1,5 @@
 [Unit]
-Description=DLM Background Download Daemon
+Description=Seaway Background Download Daemon
 
 [Service]
 ExecStart=%h/.local/bin/dlm-daemon

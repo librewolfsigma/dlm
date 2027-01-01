@@ -16,14 +16,14 @@ def main() -> None:
 
     chromium_manifest = {
         "name": "com.dlm.host",
-        "description": "DLM Native Messaging Host",
+        "description": "Seaway Native Messaging Host",
         "path": host_bin,
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],
     }
     firefox_manifest = {
         "name": "com.dlm.host",
-        "description": "DLM Native Messaging Host",
+        "description": "Seaway Native Messaging Host",
         "path": host_bin,
         "type": "stdio",
         "allowed_extensions": ["dlm-integration@example.local"],

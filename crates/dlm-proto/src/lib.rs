@@ -1,4 +1,4 @@
-//! Shared, zero-I/O protocol types and length-prefixed framing for DLM.
+//! Shared, zero-I/O protocol types and length-prefixed framing for Seaway.
 
 #![forbid(unsafe_code)]
 

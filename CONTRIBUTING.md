@@ -1,6 +1,6 @@
-# Contributing to DLM
+# Contributing to Seaway
 
-Thank you for considering a contribution. DLM is a small, focused codebase
+Thank you for considering a contribution. Seaway is a small, focused codebase
 with a strict quality bar; this document explains how to work inside it.
 
 ## Ground rules
@@ -66,7 +66,7 @@ python3 scripts/release_check.py
 
 ## Reporting bugs
 
-Include: DLM version (`dlm-cli --version`), OS, the daemon log
+Include: Seaway version (`dlm-cli --version`), OS, the daemon log
 (`~/.local/state/dlm/daemon.log` or equivalent), steps to reproduce, and for
 download bugs the SHA-256 of the produced file if relevant. Redact tokens —
 the token file path is printed in logs only as a path, never contents.

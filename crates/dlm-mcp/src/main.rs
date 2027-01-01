@@ -1,4 +1,4 @@
-//! Zero-Tokio MCP stdio server for DLM (supports both `2025-11-25` and
+//! Zero-Tokio MCP stdio server for Seaway (supports both `2025-11-25` and
 //! `2026-07-28`). Strictly writes ONLY newline-delimited JSON-RPC 2.0
 //! messages to `stdout`.
 
