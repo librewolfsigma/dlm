@@ -335,6 +335,8 @@ pub async fn run_job(
     let mut first_error: Option<CoreError> = None;
     let mut cancel_closed = false;
     let mut pending_flush: Option<FlushReplyRx> = None;
+    let mut last_progress_bytes = planner.lock().map_or(0, |g| g.total_dispatched());
+    let mut last_progress_at = std::time::Instant::now();
 
     while !workers.is_empty() {
         tokio::select! {
@@ -373,6 +375,15 @@ pub async fn run_job(
                             active_connections: active,
                             segments: segs,
                         });
+                        if downloaded > last_progress_bytes {
+                            last_progress_bytes = downloaded;
+                            last_progress_at = std::time::Instant::now();
+                        } else if last_progress_at.elapsed() >= config.max_no_progress_timeout
+                            && first_error.is_none()
+                        {
+                            first_error = Some(CoreError::Timeout);
+                            let _ = inner_cancel_tx.send(true);
+                        }
                     }
                     Err(_) => {
                         if first_error.is_none() {

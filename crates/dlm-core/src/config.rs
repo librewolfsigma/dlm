@@ -30,6 +30,10 @@ pub struct EngineConfig {
     /// When `true` (standalone CLI/bench), one job may scale up to the full global budget.
     /// When `false` (daemon), per-job scaling is capped at half the global budget for fairness.
     pub single_job_mode: bool,
+    /// Job-level no-progress watchdog: if total dispatched bytes have not
+    /// moved for this long, the job is cancelled with `CoreError::Timeout`
+    /// instead of waiting on per-segment stall retries forever (A12/E19/E20).
+    pub max_no_progress_timeout: Duration,
 }
 
 impl Default for EngineConfig {
@@ -51,6 +55,7 @@ impl Default for EngineConfig {
             force_http1_for_segments: true,
             proxy: dlm_proto::settings::ProxySettings::default(),
             single_job_mode: false,
+            max_no_progress_timeout: Duration::from_secs(90),
         }
     }
 }

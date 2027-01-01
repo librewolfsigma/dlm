@@ -125,7 +125,15 @@ impl JobCallbacks for CliCallbacks {
         let mbps = tick.speed_bps as f64 / (1024.0 * 1024.0);
         let pct = tick.total_bytes.filter(|&t| t > 0).map_or_else(
             || "?".to_owned(),
-            |t| format!("{:.1}%", (tick.downloaded_bytes as f64 / t as f64) * 100.0),
+            |t| {
+                let raw = (tick.downloaded_bytes as f64 / t as f64) * 100.0;
+                let clamped = if tick.downloaded_bytes < t {
+                    raw.min(99.9)
+                } else {
+                    100.0
+                };
+                format!("{clamped:.1}%")
+            },
         );
         let _ = write!(
             err,

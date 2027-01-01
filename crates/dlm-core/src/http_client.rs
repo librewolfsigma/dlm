@@ -1,6 +1,8 @@
 //! Shared reqwest client builder + manual redirect follower that strips
 //! credentials across origin boundaries (scheme, host, or port changes).
 
+use std::time::Duration;
+
 use crate::config::EngineConfig;
 use crate::error::CoreError;
 use dlm_proto::HeaderEntry;
@@ -20,6 +22,11 @@ pub struct HttpClient {
     inner_h1: Client,
     max_redirects: usize,
     default_user_agent: String,
+    /// Cap on waiting for HTTP response headers after the request is sent.
+    /// `reqwest`'s `connect_timeout` only covers the TCP/TLS handshake, so a
+    /// server that accepts the socket and then never answers would otherwise
+    /// hang every probe and segment request forever (B8).
+    header_timeout: Duration,
 }
 
 #[derive(Debug)]
@@ -85,6 +92,7 @@ impl HttpClient {
             inner_h1,
             max_redirects: config.max_redirects,
             default_user_agent: config.default_user_agent.clone(),
+            header_timeout: config.connect_timeout,
         })
     }
 
@@ -177,12 +185,16 @@ impl HttpClient {
         }
 
         for _ in 0..=self.max_redirects {
-            let resp = client
-                .request(method.clone(), current_url.clone())
-                .headers(headers.clone())
-                .send()
-                .await
-                .map_err(|e| map_reqwest_err(&e))?;
+            let resp = tokio::time::timeout(
+                self.header_timeout,
+                client
+                    .request(method.clone(), current_url.clone())
+                    .headers(headers.clone())
+                    .send(),
+            )
+            .await
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(|e| map_reqwest_err(&e))?;
 
             let status = resp.status();
             if is_redirect(status) {
@@ -268,4 +280,34 @@ pub fn redact_header_name(name: &str) -> bool {
         name.to_ascii_lowercase().as_str(),
         "cookie" | "authorization" | "proxy-authorization" | "set-cookie"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn silent_server_after_tcp_accept_times_out() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            if let Ok((_sock, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cfg = EngineConfig {
+            connect_timeout: Duration::from_millis(150),
+            ..EngineConfig::default()
+        };
+        let client = HttpClient::new(&cfg)?;
+        let url = HttpClient::validate_url(&format!("http://{addr}/hang"))?;
+        let res = client
+            .send_following_redirects(Method::GET, url, &HeaderMap::new(), &HeaderMap::new())
+            .await;
+        srv.abort();
+        assert!(matches!(res, Err(CoreError::Timeout)));
+        Ok(())
+    }
 }

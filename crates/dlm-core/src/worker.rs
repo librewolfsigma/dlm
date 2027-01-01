@@ -254,6 +254,7 @@ async fn run_assignment(
     active_cap_hint: &mut u8,
 ) -> Result<(), CoreError> {
     let mut attempt = 0u32;
+    let mut consecutive_stalls = 0u32;
     let mut cur_offset = wa.start_offset;
     let mut avoid_mirror: Option<usize> = None;
 
@@ -292,11 +293,19 @@ async fn run_assignment(
                 if *is_race {
                     return Err(se.err);
                 }
+                if matches!(se.err, CoreError::Timeout) {
+                    consecutive_stalls = consecutive_stalls.saturating_add(1);
+                } else if se.progressed_to > cur_offset {
+                    consecutive_stalls = 0;
+                }
                 if se.progressed_to > cur_offset {
                     cur_offset = se.progressed_to;
                     attempt = 0;
                 } else {
                     attempt = attempt.saturating_add(1);
+                }
+                if consecutive_stalls >= 3 {
+                    return Err(se.err);
                 }
                 // A non-range server cannot resume mid-body; retrying would overwrite from byte 0.
                 if !ctx.supports_ranges && cur_offset > 0 {
@@ -749,13 +758,25 @@ async fn pump_segment_body(
             {
                 return Ok(());
             }
-            // Guard against servers returning 206 with an empty body (would spin forever).
-            if !st.received_any && ctx.supports_ranges && end_now.is_some_and(|e| start_offset < e)
-            {
+            // Re-read live segment end: a clean FIN before `live_end` (even after
+            // receiving bytes) must retry and consume `attempt` rather than returning
+            // `Ok(())` and resetting the retry counter in a fresh `run_assignment`.
+            let live_end = ctx
+                .planner
+                .lock()
+                .map_err(|_| {
+                    body_err(
+                        CoreError::Internal("planner mutex poisoned".to_owned()),
+                        &st,
+                        None,
+                    )
+                })?
+                .segment_end(wa.seg_index);
+            if ctx.supports_ranges && live_end.is_some_and(|e| st.cur < e) {
                 let msg = if opened.is_primary_origin {
-                    "premature EOF: server returned 0 bytes for non-empty range"
+                    "premature EOF before segment end"
                 } else {
-                    "mirror returned empty range body"
+                    "mirror closed stream before segment end"
                 };
                 return Err(body_err(
                     CoreError::Network(msg.to_owned()),
